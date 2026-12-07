@@ -1,0 +1,40 @@
+# tvbox-pc —— 本仓库只收录「本版自研的外围代码 + 文档」。
+# 采用白名单：默认忽略一切，只放行下面明确列出的文件。
+# 官方引擎 / 自带 JRE / 第三方二进制、上游源码、原始发布包、日志、
+# 运行生成物、以及 .workbuddy 工作记忆，一律不入库。
+
+*
+
+# 先允许 git 遍历子目录，否则深层文件无法被后面的白名单规则匹配
+!*/
+
+# 再把这些大目录整体挡掉，git 不会进去扫描
+/.workbuddy/
+/reference/
+/FlyTV-main/
+/FlyTV-Portable/jre/
+/FlyTV-Portable/libs/
+/FlyTV-Portable/dex2jar/
+/FlyTV-Portable/web/
+/FlyTV-Portable/logs/
+/FlyTV-Portable/control/build/
+/FlyTV-Portable/control/data/
+/FlyTV-Portable/control/flytv-control.jar
+
+# ---- 根目录文档 ----
+!.gitignore
+!README.md
+!PROJECT_STRUCTURE.md
+
+# ---- 交付物说明与启动入口 ----
+!FlyTV-Portable/README.md
+!FlyTV-Portable/使用说明.txt
+!FlyTV-Portable/启动.cmd
+!FlyTV-Portable/结束旧进程.cmd
+
+# ---- 控制台：源码、构建脚本、前端 ----
+!FlyTV-Portable/control/build.cmd
+!FlyTV-Portable/control/src/FlyControl.java
+!FlyTV-Portable/control/web/index.html
+!FlyTV-Portable/control/web/app.js
+!FlyTV-Portable/control/web/style.css

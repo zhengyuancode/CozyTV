@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>FlyTV 控制台</title>
+<link rel="icon" href="/favicon.ico">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <img src="/favicon.ico" alt="">
+    <div>
+      <h1>FlyTV</h1>
+      <span id="statusDot" class="dot off"></span><span id="statusText" class="status">正在连接引擎…</span>
+    </div>
+  </div>
+  <nav class="tabs">
+    <button class="tab active" data-tab="vod">点播</button>
+    <button class="tab" data-tab="src">源管理</button>
+  </nav>
+  <div class="ops">
+    <button id="btnRestart" class="ghost" title="重启引擎">重启</button>
+    <button id="btnStop" class="ghost" title="停止引擎">停止</button>
+  </div>
+</header>
+
+<main>
+  <!-- 点播 -->
+  <section id="pane-vod" class="pane active">
+    <iframe id="vodFrame" src="http://127.0.0.1:9978/web?site=%E5%BB%BA%E5%AE%89%E9%87%87%E9%9B%86" title="点播"></iframe>
+  </section>
+
+  <!-- 源管理 -->
+  <section id="pane-src" class="pane scroll">
+    <div class="card">
+      <div class="card-head">
+        <h2>点播源</h2>
+        <div class="row">
+          <button id="btnRecommended" class="primary">添加推荐源</button>
+          <button id="btnPcFilter" class="primary">生成 PC 可用源</button>
+          <button id="btnCheck" class="ghost">检测全部源</button>
+        </div>
+      </div>
+      <p class="muted">所有源都是普通条目，地位相同，可随时切换或删除。控制台不自动下载、缓存或接管任何源。</p>
+      <p class="muted">「生成 PC 可用源」会从当前在线源里实测每个采集站，只保留能出 m3u8 直链线路的，生成一份普通可删的精简配置并切过去。搜索结果会变少，但每条都有简介和能播的线路。</p>
+      <div class="list" id="vodList"></div>
+      <div id="checkResult"></div>
+      <div id="pcResult"></div>
+      <div class="addbar">
+        <input id="vodUrl" type="text" placeholder="粘贴 TVBox 点播源地址（http/https）">
+        <input id="vodName" type="text" placeholder="备注名（可选）">
+        <button id="btnVodAdd" class="primary">添加并切换</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head"><h2>推荐源（来自 qist/tvbox）</h2></div>
+      <p class="muted">以下是实测能在本机加载的纯 JSON 配置。点「添加」才会写进上面的列表；失效了直接删除即可。</p>
+      <div class="list" id="recList"></div>
+    </div>
+
+    <div class="card">
+      <div class="card-head"><h2>运行信息</h2></div>
+      <dl class="kv" id="about"></dl>
+    </div>
+  </section>
+</main>
+
+<script src="/app.js"></script>
+</body>
+</html>
