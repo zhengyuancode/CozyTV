@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../engine/source_discovery.dart';
+import 'repository_settings.dart';
 
 class SourceDiscoveryDialog extends StatefulWidget {
   const SourceDiscoveryDialog({
@@ -99,19 +100,18 @@ class RepositoryConfigDialog extends StatefulWidget {
     this.edit = false,
   });
   final bool edit;
-  final List<String> initial;
+  final RepositorySettings initial;
+
   @override
   State<RepositoryConfigDialog> createState() => _RepositoryConfigDialogState();
 }
 
 class _RepositoryConfigDialogState extends State<RepositoryConfigDialog> {
-  late final TextEditingController _input;
+  late final _input = TextEditingController(
+    text: widget.initial.custom.join('\n'),
+  );
+  late final _disabled = {...widget.initial.disabled};
   String? _error;
-  @override
-  void initState() {
-    super.initState();
-    _input = TextEditingController(text: widget.initial.join('\n'));
-  }
 
   @override
   void dispose() {
@@ -121,54 +121,109 @@ class _RepositoryConfigDialogState extends State<RepositoryConfigDialog> {
 
   void _submit() {
     try {
-      final lines = _input.text
-          .split('\n')
-          .map((s) => s.trim())
-          .where((s) => s.isNotEmpty)
-          .toList();
-      if (lines.isEmpty || lines.length > 10) {
-        throw const FormatException('请填写 1～10 个配置文件地址');
+      final custom = <String>{};
+      for (final line in _input.text.split('\n')) {
+        if (line.trim().isEmpty) continue;
+        final uri = cozyRepositoryUri(line);
+        if (RepositorySettings.builtIns.containsValue(uri)) {
+          throw const FormatException('该地址已在内置仓库中，请使用上方开关');
+        }
+        custom.add(uri.toString());
       }
-      Navigator.pop(context, lines.map(cozyRepositoryUri).toSet().toList());
-    } catch (e) {
-      setState(() => _error = '$e');
+      if (custom.length > cozyCustomRepositoryLimit) {
+        throw const FormatException('最多添加 10 个自定义仓库');
+      }
+      final settings = RepositorySettings(
+        disabled: _disabled,
+        custom: custom.toList(),
+        confirmed: true,
+      );
+      if (!widget.edit && settings.active.isEmpty) {
+        throw const FormatException('请启用至少一个仓库，或添加自定义仓库');
+      }
+      Navigator.pop(context, settings);
+    } on FormatException catch (e) {
+      setState(() => _error = e.message);
     }
   }
 
   @override
-  Widget build(BuildContext context) => AlertDialog(
-    title: const Text('GitHub 公开源配置'),
-    content: SizedBox(
-      width: 560,
-      child: SingleChildScrollView(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Text('一起检查已有目录和仓库中的内容源，更新可用地址并导入新源。仅使用你信任的仓库，部分规则会运行脚本。'),
-            const SizedBox(height: 16),
-            TextField(
-              controller: _input,
-              minLines: 3,
-              maxLines: 6,
-              decoration: InputDecoration(
-                labelText: '配置文件地址',
-                errorText: _error,
-                border: const OutlineInputBorder(),
+  Widget build(BuildContext context) {
+    final entries = RepositorySettings.builtIns.entries;
+    final count = entries.where((e) => !_disabled.contains(e.key)).length;
+    return AlertDialog(
+      title: const Text('GitHub 公开源配置'),
+      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
+      content: SizedBox(
+        width: 500,
+        child: SingleChildScrollView(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                '内置仓库 · 已启用 $count/${entries.length}',
+                style: Theme.of(context).textTheme.titleSmall,
               ),
-            ),
-          ],
+              for (final entry in entries)
+                SwitchListTile(
+                  key: ValueKey('repo-${entry.key}'),
+                  contentPadding: EdgeInsets.zero,
+                  dense: true,
+                  title: Text(entry.value.pathSegments.take(2).join('/')),
+                  subtitle: Text(entry.value.pathSegments.skip(2).join('/')),
+                  value: !_disabled.contains(entry.key),
+                  onChanged: (value) => setState(() {
+                    if (value) {
+                      _disabled.remove(entry.key);
+                    } else {
+                      _disabled.add(entry.key);
+                    }
+                    _error = null;
+                  }),
+                ),
+              TextButton.icon(
+                icon: const Icon(Icons.restore),
+                label: const Text('恢复默认仓库'),
+                onPressed: count == entries.length
+                    ? null
+                    : () => setState(() {
+                        _disabled.clear();
+                        _error = null;
+                      }),
+              ),
+              const Text('内置仓库随版本更新。停用不删除已导入的源，恢复默认会保留自定义仓库。'),
+              const SizedBox(height: 18),
+              TextField(
+                controller: _input,
+                minLines: 2,
+                maxLines: 6,
+                autocorrect: false,
+                keyboardType: TextInputType.multiline,
+                decoration: InputDecoration(
+                  labelText: '自定义仓库',
+                  hintText: '每行一个 GitHub 文件地址，最多 10 个',
+                  errorText: _error,
+                  errorMaxLines: 3,
+                  border: const OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 10),
+              const Text('发现和后台维护使用同一清单。部分规则会运行脚本，请只启用可信仓库。'),
+            ],
+          ),
         ),
       ),
-    ),
-    actions: [
-      TextButton(
-        onPressed: () => Navigator.pop(context),
-        child: const Text('取消'),
-      ),
-      FilledButton(
-        onPressed: _submit,
-        child: Text(widget.edit ? '保存配置' : '开始发现'),
-      ),
-    ],
-  );
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('取消'),
+        ),
+        FilledButton(
+          onPressed: _submit,
+          child: Text(widget.edit ? '保存配置' : '开始发现'),
+        ),
+      ],
+    );
+  }
 }

@@ -8,15 +8,9 @@ import 'cloud_catalog.dart';
 import 'models.dart';
 import 'web_rules.dart';
 import 'source_checker.dart';
+import 'repositories.dart';
 
-const cozyCheckedRepository =
-    'https://raw.githubusercontent.com/WDXwang/maccms-source-checker/main/output/tvbox.json';
-
-const cozyApiRepository =
-    'https://raw.githubusercontent.com/vodtv/api/main/jingjian.json';
-
-const cozyDefaultRepository =
-    'https://raw.githubusercontent.com/qist/tvbox/master/jsm.json';
+export 'repositories.dart';
 
 String cozySourceIdentity(CozySource source) {
   final keys = source.api.queryParametersAll.keys.toList()..sort();
@@ -32,49 +26,6 @@ String cozySourceIdentity(CozySource source) {
     uri.removeFragment().toString(),
     if (source.type == 3) source.ext,
   ]);
-}
-
-Uri cozyRepositoryUri(String input) {
-  final uri = Uri.parse(input.trim());
-  if (uri.scheme != 'https' || uri.userInfo.isNotEmpty || uri.hasPort) {
-    throw const FormatException('请填写 GitHub 公开配置文件的 HTTPS 地址');
-  }
-  if (uri.host == 'raw.githubusercontent.com' && uri.pathSegments.length >= 4) {
-    return Uri(scheme: 'https', host: uri.host, pathSegments: uri.pathSegments);
-  }
-  final parts = uri.pathSegments;
-  if (uri.host == 'github.com' && parts.length >= 5 && parts[2] == 'blob') {
-    return Uri.https(
-      'raw.githubusercontent.com',
-      [parts[0], parts[1], ...parts.skip(3)].join('/'),
-    );
-  }
-  throw const FormatException(
-    '请使用 GitHub 文件页面或 raw.githubusercontent.com 文件地址',
-  );
-}
-
-/// Upgrade only the old bundled lists. Custom repository choices are retained.
-List<String> cozyRepositories(List<String>? saved, {bool migrated = false}) {
-  final old = [
-    cozyCheckedRepository,
-    cozyApiRepository,
-    cozyDefaultRepository,
-    cozyRepositoryUri(cozyCatalogRepository).toString(),
-  ];
-  if (saved != null &&
-      (migrated ||
-          ![
-            old,
-            old.sublist(1),
-            old.sublist(2),
-          ].any((list) => jsonEncode(list) == jsonEncode(saved)))) {
-    return saved;
-  }
-  return {
-    ...old,
-    ...cozyCatalogRepositories.map((url) => cozyRepositoryUri(url).toString()),
-  }.toList();
 }
 
 class CozyDiscoveryReport {
@@ -229,7 +180,7 @@ class CozySourceDiscovery {
     final finish = _finish = Completer<void>();
     final report = CozyDiscoveryReport();
     final candidates = <String, CozySource>{};
-    final urls = repositories.take(10).map((uri) {
+    final urls = repositories.take(cozyRepositoryLimit).map((uri) {
       try {
         return cozyRepositoryUri(uri.toString());
       } on FormatException {

@@ -407,20 +407,6 @@ void main() {
     expect(restored.searchSources([previous]), hasLength(2));
   });
 
-  test('custom repositories survive upgrades and the former defaults gain the fifth feed', () {
-    final defaults = cozyRepositories(null);
-    expect(defaults, hasLength(5));
-    expect(cozyRepositories(defaults.take(4).toList()), defaults);
-    final custom = [
-      'https://raw.githubusercontent.com/user/repo/main/custom.json',
-    ];
-    expect(cozyRepositories(custom), custom);
-    expect(
-      cozyRepositories(defaults.take(4).toList(), migrated: true),
-      hasLength(4),
-    );
-  });
-
   test(
     'a cancelled background update cannot overwrite a foreground import',
     () async {

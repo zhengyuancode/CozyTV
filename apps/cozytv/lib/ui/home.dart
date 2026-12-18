@@ -15,6 +15,7 @@ import '../engine/global_search.dart';
 import '../engine/title_match.dart';
 import '../engine/models.dart';
 import '../engine/source_discovery.dart';
+import 'repository_settings.dart';
 import 'source_manager.dart';
 import 'ali_share_page.dart';
 import 'quark_account.dart';
@@ -92,7 +93,12 @@ class _CozyHomeState extends State<CozyHome> {
   void initState() {
     super.initState();
     _sourcesReady = _restoreSources();
-    _catalogReady = SharedPreferences.getInstance().then((prefs) {
+    _catalogReady = SharedPreferences.getInstance().then((prefs) async {
+      try {
+        await RepositorySettings.migrate(prefs);
+      } catch (_) {
+        _message('仓库配置升级失败，原配置已保留');
+      }
       if (mounted) _catalog.restore(prefs.getString(_catalogKey));
       return prefs;
     });
@@ -628,12 +634,11 @@ class _CozyHomeState extends State<CozyHome> {
   Future<List<CozyCatalogUpdate>> _updateCatalog() async {
     final prefs = await _catalogReady;
     try {
+      final repositories = RepositorySettings.read(prefs).active;
+      if (repositories.isEmpty) return const [];
       return await _catalog.update(
         onVerified: _includeVerifiedSources,
-        repositories: cozyRepositories(
-          prefs.getStringList('cozytv.repositories'),
-          migrated: prefs.containsKey('cozytv.repositoryV4'),
-        ),
+        repositories: repositories.map((uri) => uri.toString()),
       );
     } finally {
       await prefs.setString(_catalogKey, _catalog.snapshot);

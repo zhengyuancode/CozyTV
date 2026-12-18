@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../engine/cozy_engine.dart';
 import '../engine/cloud_catalog.dart';
 import '../engine/models.dart';
+import 'repository_settings.dart';
 import 'source_check_dialog.dart';
 import 'source_discovery_dialog.dart';
 import '../engine/source_discovery.dart';
@@ -394,35 +395,19 @@ class _CozySourceManagerState extends State<CozySourceManager> {
     try {
       final prefs = await SharedPreferences.getInstance();
       if (!mounted) return;
-      final previous = prefs.getStringList('cozytv.repositories');
-      final saved = cozyRepositories(
-        previous,
-        migrated: prefs.containsKey('cozytv.repositoryV4'),
-      );
-      final confirmed =
-          previous != null && prefs.getBool('cozytv.repositoryV4') == true;
-      if (!confirmed || edit) setState(() => _busy = false);
-      final repositories = confirmed && !edit
-          ? saved.map(cozyRepositoryUri).toSet().toList()
-          : await showDialog<List<Uri>>(
+      final saved = RepositorySettings.read(prefs);
+      final prompt = edit || !saved.confirmed || saved.active.isEmpty;
+      if (prompt) setState(() => _busy = false);
+      final settings = prompt
+          ? await showDialog<RepositorySettings>(
               context: context,
-              builder: (_) =>
-                  RepositoryConfigDialog(initial: saved, edit: edit),
-            );
-      if (repositories == null || !mounted) return;
-      setState(() => _busy = true);
-      Future<void> saveRepositories() async {
-        if (!await prefs.setStringList(
-              'cozytv.repositories',
-              repositories.map((uri) => uri.toString()).toList(),
-            ) ||
-            !await prefs.setBool('cozytv.repositoryV4', true)) {
-          throw StateError('仓库清单保存失败');
-        }
-      }
-
+              builder: (_) => RepositoryConfigDialog(initial: saved, edit: edit),
+            )
+          : saved;
+      if (settings == null || !mounted) return;
+      if (prompt) setState(() => _busy = true);
       if (edit) {
-        await saveRepositories();
+        await settings.save(prefs);
         _message('已保存仓库配置');
         return;
       }
@@ -434,7 +419,7 @@ class _CozySourceManagerState extends State<CozySourceManager> {
         barrierDismissible: false,
         builder: (_) => SourceDiscoveryDialog(
           discovery: discovery,
-          repositories: repositories,
+          repositories: settings.active,
         ),
       );
       if (!mounted) return;
@@ -442,7 +427,7 @@ class _CozySourceManagerState extends State<CozySourceManager> {
         _message('发现已取消，未导入任何源');
         return;
       }
-      if (!confirmed) await saveRepositories();
+      if (prompt) await settings.save(prefs);
       if (!mounted) return;
       final countBefore = _configured.length;
       final merged = mergeDiscoveredSources(before, report.localAccepted);

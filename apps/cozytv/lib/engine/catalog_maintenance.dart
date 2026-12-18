@@ -208,7 +208,7 @@ extension _Maintenance on CozyCloudCatalog {
   ) async {
     bool stopped() => _closed || generation != _generation;
     final unique = repositories
-        .take(10)
+        .take(cozyRepositoryLimit)
         .map((url) => cozyRepositoryUri(url).toString())
         .toSet();
     final repos = await Future.wait(unique.map(_readSites));

@@ -14,6 +14,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:cozytv/ui/home.dart';
 import 'package:cozytv/ui/source_manager.dart';
+import 'package:cozytv/ui/repository_settings.dart';
 import 'package:cozytv/ui/network_image.dart';
 import 'package:cozytv/engine/douban_recommendations.dart';
 
@@ -804,7 +805,9 @@ void main() {
         cozyRepositoryUri(cozyCatalogRepositories.last).toString(),
       ]);
       expect(prefs.getString('cozytv.selected'), 'local');
-      expect(prefs.getStringList('cozytv.repositories'), [
+      final settings = RepositorySettings.read(prefs);
+      expect(settings.confirmed, isTrue);
+      expect(settings.active.map((uri) => uri.toString()), [
         cozyCheckedRepository,
         cozyApiRepository,
         cozyDefaultRepository,

@@ -11,26 +11,13 @@ import 'cozy_engine.dart';
 import 'models.dart';
 import 'web_rules.dart';
 import 'source_checker.dart';
-import 'source_discovery.dart'
-    show
-        cozySourceIdentity,
-        cozyRepositoryUri,
-        cozyCheckedRepository,
-        cozyApiRepository;
+import 'repositories.dart';
+import 'source_discovery.dart' show cozySourceIdentity;
 import 'title_match.dart';
 
+export 'repositories.dart' show cozyCatalogRepository, cozyCatalogRepositories;
+
 part 'catalog_maintenance.dart';
-
-const cozyCatalogRepository =
-    'https://github.com/ggllq656819/tvbox_source/blob/master/dianshi.json';
-
-const cozyCatalogRepositories = [
-  cozyCatalogRepository,
-  cozyCheckedRepository,
-  'https://github.com/qist/tvbox/blob/master/jsm.json',
-  cozyApiRepository,
-  'https://github.com/cyao2q/files/blob/master/xs.json',
-];
 
 const _catalogs = [
   (
@@ -322,11 +309,15 @@ class CozyCloudCatalog {
 
   Future<List<CozyCatalogUpdate>> update({
     void Function()? onVerified,
-    Iterable<String> repositories = cozyCatalogRepositories,
+    Iterable<String>? repositories,
   }) {
     final generation = _generation;
-    return _updating ??= _update(onVerified, repositories, generation)
-        .whenComplete(() {
+    return _updating ??=
+        _update(
+          onVerified,
+          repositories ?? cozyCatalogRepositories,
+          generation,
+        ).whenComplete(() {
           if (_generation == generation) _updating = null;
         });
   }
