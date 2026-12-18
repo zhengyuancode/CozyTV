@@ -1,0 +1,92 @@
+import 'dart:convert';
+
+import 'package:http/http.dart' as http;
+
+import 'cloud_index.dart' show readCloudResponse;
+import 'douban_recommendations.dart';
+import 'title_match.dart';
+
+/// Looks up missing artwork independently of the playable search results.
+class CozyDoubanPosters {
+  CozyDoubanPosters({http.Client? client}) : _client = client ?? http.Client();
+  final http.Client _client;
+  final _cache = <(String, String), ({String poster, DateTime expires})>{};
+  final _pending = <(String, String), Future<String>>{};
+  final _lanes = List.generate(3, (_) => Future<void>.value());
+  int _nextLane = 0;
+  bool _closed = false;
+
+  Future<String> find(String title, {String year = ''}) {
+    final name = title.trim();
+    if (_closed || name.isEmpty) return Future.value('');
+    final key = (name, year);
+    final cached = _cache[key];
+    if (cached != null && cached.expires.isAfter(DateTime.now())) {
+      return Future.value(cached.poster);
+    }
+    return _pending.putIfAbsent(key, () {
+      final lane = _nextLane++ % _lanes.length;
+      final result = _lanes[lane].then((_) => _lookup(name, year));
+      _lanes[lane] = result.then<void>((_) {});
+      return result.then((poster) {
+        _pending.remove(key);
+        if (!_closed) {
+          if (_cache.length >= 256) _cache.remove(_cache.keys.first);
+          final lifetime = poster.isEmpty
+              ? const Duration(minutes: 15)
+              : const Duration(hours: 12);
+          _cache[key] = (poster: poster, expires: DateTime.now().add(lifetime));
+        }
+        return poster;
+      });
+    });
+  }
+
+  Future<String> _lookup(String title, String year) async {
+    if (_closed) return '';
+    try {
+      final uri = Uri.https('movie.douban.com', '/j/subject_suggest', {
+        'q': title,
+      });
+      final response = await readCloudResponse(
+        _client,
+        'GET',
+        uri,
+        headers: CozyDoubanRecommendations.headers,
+        timeout: const Duration(seconds: 5),
+      );
+      if (response.$1 != 200) return '';
+      final rows = jsonDecode(utf8.decode(response.$2));
+      if (rows is! List) return '';
+      final matches = <String, String>{};
+      for (final row in rows.whereType<Map>()) {
+        final id = '${row['id'] ?? ''}';
+        if (id.isEmpty ||
+            !{'movie', 'tv'}.contains(row['type']) ||
+            !cozyTitleMatches(title, '${row['title'] ?? ''}') ||
+            (year.isNotEmpty && year != '${row['year'] ?? ''}')) {
+          continue;
+        }
+        final poster = Uri.tryParse('${row['img'] ?? ''}');
+        matches[id] =
+            poster != null &&
+                poster.scheme == 'https' &&
+                poster.userInfo.isEmpty &&
+                !poster.hasPort &&
+                poster.host.endsWith('.doubanio.com') &&
+                poster.path.startsWith('/view/photo/')
+            ? poster.toString()
+            : '';
+      }
+      return matches.length == 1 ? matches.values.single : '';
+    } catch (_) {
+      return '';
+    }
+  }
+
+  void close() {
+    _closed = true;
+    _cache.clear();
+    _client.close();
+  }
+}

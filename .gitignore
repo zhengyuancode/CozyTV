@@ -38,3 +38,20 @@
 !FlyTV-Portable/control/web/index.html
 !FlyTV-Portable/control/web/app.js
 !FlyTV-Portable/control/web/style.css
+
+# ---- 新跨平台客户端与构建流程 ----
+!apps/cozytv/**
+!.github/workflows/cozytv-ios.yml
+/apps/cozytv/.dart_tool/
+/apps/cozytv/build/
+/apps/cozytv/.flutter-plugins*
+/apps/cozytv/**/ephemeral/
+/apps/cozytv/**/Pods/
+/apps/cozytv/**/.symlinks/
+/apps/cozytv/**/*.xcuserstate
+/apps/cozytv/**/xcuserdata/
+/apps/cozytv/.idea/
+/apps/cozytv/tool/script_host/node_modules/
+
+# Project-local SDKs and package cache
+/.tools/

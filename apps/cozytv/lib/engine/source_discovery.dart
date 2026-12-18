@@ -1,0 +1,451 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:http/http.dart' as http;
+
+import 'cozy_engine.dart';
+import 'cloud_catalog.dart';
+import 'models.dart';
+import 'web_rules.dart';
+import 'source_checker.dart';
+
+const cozyCheckedRepository =
+    'https://raw.githubusercontent.com/WDXwang/maccms-source-checker/main/output/tvbox.json';
+
+const cozyApiRepository =
+    'https://raw.githubusercontent.com/vodtv/api/main/jingjian.json';
+
+const cozyDefaultRepository =
+    'https://raw.githubusercontent.com/qist/tvbox/master/jsm.json';
+
+String cozySourceIdentity(CozySource source) {
+  final keys = source.api.queryParametersAll.keys.toList()..sort();
+  final uri = source.api.normalizePath().replace(
+    path: source.api.path.replaceFirst(RegExp(r'(?<=/provide/vod)/$'), ''),
+    fragment: '',
+    queryParameters: {
+      for (final key in keys) key: source.api.queryParametersAll[key]!,
+    },
+  );
+  return jsonEncode([
+    source.type,
+    uri.removeFragment().toString(),
+    if (source.type == 3) source.ext,
+  ]);
+}
+
+Uri cozyRepositoryUri(String input) {
+  final uri = Uri.parse(input.trim());
+  if (uri.scheme != 'https' || uri.userInfo.isNotEmpty || uri.hasPort) {
+    throw const FormatException('请填写 GitHub 公开配置文件的 HTTPS 地址');
+  }
+  if (uri.host == 'raw.githubusercontent.com' && uri.pathSegments.length >= 4) {
+    return Uri(scheme: 'https', host: uri.host, pathSegments: uri.pathSegments);
+  }
+  final parts = uri.pathSegments;
+  if (uri.host == 'github.com' && parts.length >= 5 && parts[2] == 'blob') {
+    return Uri.https(
+      'raw.githubusercontent.com',
+      [parts[0], parts[1], ...parts.skip(3)].join('/'),
+    );
+  }
+  throw const FormatException(
+    '请使用 GitHub 文件页面或 raw.githubusercontent.com 文件地址',
+  );
+}
+
+/// Upgrade only the old bundled lists. Custom repository choices are retained.
+List<String> cozyRepositories(List<String>? saved, {bool migrated = false}) {
+  final old = [
+    cozyCheckedRepository,
+    cozyApiRepository,
+    cozyDefaultRepository,
+    cozyRepositoryUri(cozyCatalogRepository).toString(),
+  ];
+  if (saved != null &&
+      (migrated ||
+          ![
+            old,
+            old.sublist(1),
+            old.sublist(2),
+          ].any((list) => jsonEncode(list) == jsonEncode(saved)))) {
+    return saved;
+  }
+  return {
+    ...old,
+    ...cozyCatalogRepositories.map((url) => cozyRepositoryUri(url).toString()),
+  }.toList();
+}
+
+class CozyDiscoveryReport {
+  CozyDiscoveryReport();
+  final accepted = <CozySource>[];
+  CozyCatalogPlan? _plan;
+  final _managedChecks = <CozySourceCheck>[];
+  bool _complete = false;
+  List<CozySource> get localAccepted =>
+      accepted.where((s) => !(_plan?.manages(s) ?? false)).toList();
+
+  List<CozyCatalogUpdate> applyUpdates() {
+    if (cancelled) return [];
+    final checks = _managedChecks.toList();
+    _managedChecks.clear();
+    if (checks.isEmpty) return [];
+    return _plan!.commit(checks, complete: _complete);
+  }
+
+  final messages = <String>[];
+  int repositories = 0;
+  final repositoryEntries = <String, int>{};
+  int tested = 0;
+  int timedOut = 0;
+  int unfinished = 0;
+
+  String get diagnostics {
+    final cloud = accepted.where((s) => s.isCloudCatalog).length;
+    return '仓库读取 ${repositoryEntries.length}/$repositories · 已检测 $tested · 超时 $timedOut · 未完成 $unfinished'
+        '\n通过抽检：普通源 ${accepted.length - cloud} · 网盘目录 $cloud';
+  }
+
+  int candidates = 0;
+  int duplicates = 0;
+  int skipped = 0;
+  int notAdapted = 0;
+  bool cancelled = false;
+}
+
+/// Fetches configs; supported drpy rules execute through the local JS host.
+class CozySourceDiscovery {
+  factory CozySourceDiscovery({
+    http.Client? client,
+    CozyEngine? engine,
+    CozySourceChecker? checker,
+    CozyCloudCatalog? catalog,
+    int maxCandidates = 300,
+    Duration timeout = const Duration(seconds: 15),
+  }) {
+    final actualEngine = engine ?? CozyHttpEngine();
+    return CozySourceDiscovery._(
+      client ?? http.Client(),
+      actualEngine,
+      catalog,
+      checker ?? CozySourceChecker(engine: actualEngine, catalog: catalog),
+      engine == null,
+      maxCandidates,
+      timeout,
+    );
+  }
+  CozySourceDiscovery._(
+    this._client,
+    this._engine,
+    this._catalog,
+    this._checker,
+    this._ownsEngine,
+    this.maxCandidates,
+    this.timeout,
+  );
+  final http.Client _client;
+  final CozyEngine _engine;
+  final CozyCloudCatalog? _catalog;
+  final CozySourceChecker _checker;
+  final bool _ownsEngine;
+  final int maxCandidates;
+  final Duration timeout;
+  bool _closed = false;
+  Completer<void>? _finish;
+  int passed = 0;
+
+  void finishEarly() {
+    final finish = _finish;
+    if (!_closed && passed > 0 && finish != null && !finish.isCompleted) {
+      finish.complete();
+    }
+  }
+
+  Future<Map<String, dynamic>> _fetch(Uri uri) async {
+    try {
+      return await _read(uri);
+    } on Exception catch (error) {
+      // GitHub Raw may return an upstream error or a non-JSON landing page.
+      // As in background maintenance, retry the same file via Contents.
+      final retry =
+          error is http.ClientException ||
+          error is TimeoutException ||
+          error is FormatException ||
+          (error is CozyHttpException && error.statusCode >= 500);
+      if (_closed || !retry) rethrow;
+      return _read(_contentsApi(uri), rawApi: true);
+    }
+  }
+
+  Uri _contentsApi(Uri uri) {
+    final parts = uri.pathSegments;
+    return Uri.https(
+      'api.github.com',
+      '/repos/${parts[0]}/${parts[1]}/contents/${parts.skip(3).join('/')}',
+      {'ref': parts[2]},
+    );
+  }
+
+  Future<Map<String, dynamic>> _read(Uri uri, {bool rawApi = false}) async {
+    final deadline = DateTime.now().add(timeout);
+    Duration remaining() {
+      final value = deadline.difference(DateTime.now());
+      if (value <= Duration.zero) throw TimeoutException('配置获取超时');
+      return value;
+    }
+
+    final request = http.Request('GET', uri)..followRedirects = false;
+    if (rawApi) request.headers['Accept'] = 'application/vnd.github.raw+json';
+    final response = await _client.send(request).timeout(remaining());
+    final chunks = StreamIterator(response.stream);
+    final bytes = <int>[];
+    try {
+      if (response.statusCode != 200) {
+        throw CozyHttpException(response.statusCode);
+      }
+      while (await chunks.moveNext().timeout(remaining())) {
+        if (bytes.length + chunks.current.length > 1024 * 1024) {
+          throw const FormatException('配置超过 1 MiB，已跳过');
+        }
+        bytes.addAll(chunks.current);
+      }
+    } finally {
+      // A transport's cancellation cleanup must not stall the batch.
+      unawaited(chunks.cancel().catchError((Object _) {}));
+    }
+    final result = jsonDecode(utf8.decode(bytes).replaceFirst('\uFEFF', ''));
+    if (result is! Map<String, dynamic>) {
+      throw const FormatException('配置中没有有效 sites 列表');
+    }
+    return {'sites': cozyConfigSites(result)};
+  }
+
+  Future<CozyDiscoveryReport> discover(
+    List<Uri> repositories, {
+    void Function(String message, int completed, int total)? onProgress,
+  }) async {
+    passed = 0;
+    final finish = _finish = Completer<void>();
+    final report = CozyDiscoveryReport();
+    final candidates = <String, CozySource>{};
+    final urls = repositories.take(10).map((uri) {
+      try {
+        return cozyRepositoryUri(uri.toString());
+      } on FormatException {
+        return uri;
+      }
+    }).toSet();
+    var fetched = 0;
+    onProgress?.call('正在获取配置 0 / ${urls.length}', 0, 0);
+    // Fetch independently, then merge in input order to keep precedence.
+    final configs = await Future.wait(
+      urls.map((uri) async {
+        try {
+          final configUri = cozyRepositoryUri(uri.toString());
+          return (configUri, await _fetch(configUri), null);
+        } catch (e) {
+          return (uri, <String, dynamic>{}, e);
+        } finally {
+          fetched++;
+          if (!_closed) {
+            onProgress?.call('正在获取配置 $fetched / ${urls.length}', 0, 0);
+          }
+        }
+      }),
+    );
+    if (_closed) return report..cancelled = true;
+    final feeds = {
+      for (final (uri, data, error) in configs)
+        if (error == null)
+          uri: (data['sites'] as List).whereType<Map>().take(500).toList(),
+    };
+    report.repositories = urls.length;
+    for (final entry in feeds.entries) {
+      report.repositoryEntries[entry.key.path] = entry.value.length;
+    }
+    final plan = report._plan = _catalog?.plan(feeds);
+    final covered = <String>{};
+    for (final source in plan?.sources ?? const <CozySource>[]) {
+      candidates[cozySourceIdentity(source)] = source;
+    }
+    var scanned = 0;
+    for (final (configUri, data, error) in configs) {
+      if (_closed) break;
+      if (error != null) {
+        report.messages.add('${configUri.path}：获取失败，$error');
+        continue;
+      }
+      for (final entry in (data['sites'] as List).take(500)) {
+        if ((plan == null ? scanned : candidates.length) >= maxCandidates) {
+          report.messages.add('候选达到 $maxCandidates 个上限，剩余条目未处理');
+          break;
+        }
+        scanned++;
+        try {
+          if (entry is! Map<String, dynamic>) {
+            throw const FormatException('站点不是 JSON 对象');
+          }
+          if (entry['searchable']?.toString() == '0') continue;
+          final raw =
+              cozyWebSource(entry, configUri) ?? CozySource.fromJson(entry);
+          final catalogSources = CozyCloudCatalog.fromTvbox(
+            entry,
+            configUri,
+          ).toList();
+          if (catalogSources.isNotEmpty) {
+            for (final source in catalogSources) {
+              final identity = cozySourceIdentity(source);
+              if (plan?.covers(source) == true) {
+                if (!covered.add(identity)) report.duplicates++;
+                continue;
+              }
+              final previous = candidates[identity];
+              if (previous != null) report.duplicates++;
+              candidates[identity] = previous == null
+                  ? source
+                  : previous.withDiscovery(
+                      origins: {
+                        ...previous.origins,
+                        ...source.origins,
+                      }.toList(),
+                    );
+            }
+            continue;
+          }
+          if (!raw.supportedType) {
+            report.skipped++;
+            report.notAdapted++;
+            report.messages.add('${raw.name}：待适配，${raw.unsupportedReason}');
+            continue;
+          }
+          if (raw.api.toString().isEmpty) {
+            throw const FormatException('接口地址为空');
+          }
+          final source = CozySource(
+            id: raw.id,
+            name: raw.name,
+            api: configUri.resolveUri(raw.api),
+            type: raw.type,
+            ext: raw.isDrpy ? configUri.resolve(raw.ext).toString() : raw.ext,
+            headers: raw.headers,
+            origins: [configUri.toString()],
+          );
+          if (!source.supported || source.api.host.isEmpty) {
+            throw const FormatException('接口地址无效');
+          }
+          final identity = cozySourceIdentity(source);
+          if (plan?.covers(source) == true) {
+            if (!covered.add(identity)) report.duplicates++;
+            continue;
+          }
+          final previous = candidates[identity];
+          if (previous != null) {
+            report.duplicates++;
+            candidates[identity] = previous.withDiscovery(
+              origins: {...previous.origins, ...source.origins}.toList(),
+            );
+          } else {
+            candidates[identity] = source;
+          }
+        } catch (e) {
+          report.skipped++;
+          report.messages.add('跳过无效站点：$e');
+        }
+      }
+    }
+    report.candidates = candidates.length + report.skipped + report.duplicates;
+    final results = <CozySource, CozySourceCheck>{};
+    if (!_closed && candidates.isNotEmpty) {
+      onProgress?.call('正在检测 0 / ${candidates.length}', 0, candidates.length);
+      final batch = _checker.checkAll(
+        candidates.values.toList(),
+        isCancelled: () => _closed || finish.isCompleted,
+        probe: (source) => plan != null && plan.manages(source)
+            ? plan.check(source, () => _closed || finish.isCompleted)
+            : _checker.check(source),
+        onProgress: (result, completed, total) {
+          results[result.source] = result;
+          if (result.status == CozySourceStatus.reachable) passed++;
+          onProgress?.call(
+            '已检测 $completed / $total · 通过 $passed',
+            completed,
+            total,
+          );
+        },
+      );
+      await Future.any<void>([batch.then<void>((_) {}), finish.future]);
+    }
+    if (finish.isCompleted) {
+      final remaining = candidates.length - results.length;
+      report.unfinished = remaining;
+      report.skipped += remaining;
+      report.messages.add('提前结束，剩余 $remaining 个源未完成检测');
+    }
+    for (final entry in candidates.entries) {
+      if (_closed) break;
+      final source = entry.value;
+      final result = results[source];
+      if (result == null) continue;
+      report.tested++;
+      if (result.timedOut) report.timedOut++;
+      final managed = plan?.manages(source) == true;
+      if (managed) report._managedChecks.add(result);
+      if (result.status == CozySourceStatus.reachable) {
+        report.accepted.add(
+          managed
+              ? source
+              : source.withDiscovery(
+                  id: 'discovered:${entry.key}',
+                  checkedAt: DateTime.now().toUtc().toIso8601String(),
+                ),
+        );
+        report.messages.add(
+          source.isCloudCatalog
+              ? '${source.name}：通过，抽样网盘分享可解析（未验证登录播放）'
+              : '${source.name}：通过，抽样媒体可访问（未验证解码）',
+        );
+      } else {
+        report.skipped++;
+        report.messages.add(
+          '${source.name}：跳过，${result.message.replaceAll('，已保留', '').replaceAll('；已保留', '')}',
+        );
+      }
+    }
+    report._complete = !finish.isCompleted && feeds.isNotEmpty;
+    report.cancelled = _closed;
+    if (_closed) report.accepted.clear();
+    return report;
+  }
+
+  void close() {
+    if (_closed) return;
+    _closed = true;
+    _client.close();
+    _checker.close();
+    if (_ownsEngine) _engine.close();
+  }
+}
+
+/// Keep local names/IDs and selection stable while updating discovery metadata.
+List<CozySource> mergeDiscoveredSources(
+  List<CozySource> existing,
+  List<CozySource> accepted,
+) {
+  final result = List<CozySource>.of(existing);
+  for (final source in accepted) {
+    final index = result.indexWhere(
+      (s) => cozySourceIdentity(s) == cozySourceIdentity(source),
+    );
+    if (index < 0) {
+      result.add(source);
+    } else {
+      final local = result[index];
+      result[index] = local.withDiscovery(
+        origins: {...local.origins, ...source.origins}.toList(),
+        checkedAt: source.checkedAt,
+      );
+    }
+  }
+  return result;
+}

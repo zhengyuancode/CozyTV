@@ -1,0 +1,12 @@
+#!/bin/sh
+# Dart native build hooks inherit PATH but drop DEVELOPER_DIR. Recover the
+# Xcode used by this build when xcode-select points to CommandLineTools.
+set -eu
+if [ -z "${DEVELOPER_DIR:-}" ]; then
+  build_tool="$(command -v xcodebuild)"
+  case "$build_tool" in
+    */Contents/Developer/usr/bin/xcodebuild)
+      export DEVELOPER_DIR="${build_tool%/usr/bin/xcodebuild}" ;;
+  esac
+fi
+exec /usr/bin/xcrun "$@"

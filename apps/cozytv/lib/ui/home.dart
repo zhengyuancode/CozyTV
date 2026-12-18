@@ -1,0 +1,990 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../engine/cozy_engine.dart';
+import '../engine/ali_share.dart';
+import '../engine/cloud_catalog.dart';
+import '../engine/cloud_index.dart';
+import '../engine/douban_posters.dart';
+import '../engine/douban_recommendations.dart';
+import '../engine/global_search.dart';
+import '../engine/title_match.dart';
+import '../engine/models.dart';
+import '../engine/source_discovery.dart';
+import 'source_manager.dart';
+import 'ali_share_page.dart';
+import 'quark_account.dart';
+import 'system_proxy.dart';
+import 'cloud_catalog_page.dart';
+import 'watch.dart';
+import 'network_image.dart';
+
+class CozyHome extends StatefulWidget {
+  const CozyHome({
+    super.key,
+    this.engine,
+    this.discoveryFactory,
+    this.recommendations,
+    this.drive,
+    this.cloudCatalog,
+    this.cloudPosters,
+  });
+  final CozyEngine? engine;
+  final CozySourceDiscovery Function()? discoveryFactory;
+  final CozyRecommendations? recommendations;
+  final CozyAliShareClient? drive;
+  final CozyCloudCatalog? cloudCatalog;
+  final CozyDoubanPosters? cloudPosters;
+  @override
+  State<CozyHome> createState() => _CozyHomeState();
+}
+
+class _CozyHomeState extends State<CozyHome> {
+  late final _engine = widget.engine ?? CozyHttpEngine();
+  late final _recommendations =
+      widget.recommendations ?? CozyDoubanRecommendations();
+  late final _drive =
+      widget.drive ??
+      CozyAliShareClient(sessionStore: const _AliDeviceSession());
+  late final _catalog =
+      widget.cloudCatalog ?? CozyCloudCatalog(systemProxy: cozyCatalogProxy);
+  static const _catalogKey = 'cozytv.cloudCatalog';
+  late final Future<SharedPreferences> _catalogReady;
+  late final _cloudPosters = widget.cloudPosters ?? CozyDoubanPosters();
+  late final _globalSearch = CozyGlobalSearch(
+    _engine,
+    lookAhead: true,
+    browse: (source, query, page) {
+      if (_catalog.owns(source)) return _catalog.browse(source, query, page);
+      return _catalog
+          .engineFor(source, _engine)
+          .browse(source, query: query, page: page);
+    },
+  );
+  final _search = TextEditingController();
+  final _searchFocus = FocusNode(debugLabel: '搜索与历史建议');
+  late final _searchSuggestionChanges = Listenable.merge([
+    _search,
+    _searchFocus,
+  ]);
+  late final Future<void> _sourcesReady;
+  late final Future<SharedPreferences> _historyReady;
+  Future<void> _historyWrites = Future.value();
+  static const _historyKey = 'cozytv.searchHistory';
+  List<String> _history = [];
+  List<CozySource> _sources = [];
+  CozySearchRun? _searchRun;
+  CozyRecommendationPage? _page;
+  String? _recommendationError;
+  bool _loading = true;
+  bool _managing = false;
+  bool _showOtherResults = false;
+  final _unavailableShares = <String>{};
+  int _request = 0;
+  int _recommendationRequest = 0;
+  int _requestedPage = 1;
+
+  @override
+  void initState() {
+    super.initState();
+    _sourcesReady = _restoreSources();
+    _catalogReady = SharedPreferences.getInstance().then((prefs) {
+      if (mounted) _catalog.restore(prefs.getString(_catalogKey));
+      return prefs;
+    });
+    _historyReady = SharedPreferences.getInstance().then((prefs) {
+      if (mounted) {
+        setState(() => _history = prefs.getStringList(_historyKey) ?? []);
+      }
+      return prefs;
+    });
+    _loadRecommendations();
+  }
+
+  Future<void> _restoreSources() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString('cozytv.sources');
+      final sources = raw == null
+          ? <CozySource>[]
+          : (jsonDecode(raw) as List)
+                .whereType<Map>()
+                .map(
+                  (entry) =>
+                      CozySource.fromJson(Map<String, dynamic>.from(entry)),
+                )
+                .toList();
+      if (mounted) setState(() => _sources = sources);
+    } catch (error) {
+      _message('读取内容源失败，请到源管理检查：$error');
+    }
+  }
+
+  Future<void> _loadRecommendations({
+    int page = 1,
+    bool refresh = false,
+  }) async {
+    final request = ++_recommendationRequest;
+    _requestedPage = page;
+    setState(() {
+      _loading = true;
+      _recommendationError = null;
+    });
+    try {
+      final result = await _recommendations.load(page: page, refresh: refresh);
+      if (mounted && request == _recommendationRequest) {
+        setState(() => _page = result);
+      }
+    } catch (error) {
+      if (mounted && request == _recommendationRequest) {
+        setState(() => _recommendationError = '$error');
+      }
+    } finally {
+      if (mounted && request == _recommendationRequest) {
+        setState(() => _loading = false);
+      }
+    }
+  }
+
+  void _message(String message) {
+    if (mounted) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(message)));
+    }
+  }
+
+  Future<void> _manageSources() async {
+    if (_managing) return;
+    _managing = true;
+    await _catalogReady;
+    if (!mounted) return;
+    _catalog.cancelBackgroundUpdate();
+    _searchRun?.cancel();
+    try {
+      await Navigator.push<void>(
+        context,
+        MaterialPageRoute(
+          builder: (_) => CozySourceManager(
+            engine: _engine,
+            discoveryFactory: widget.discoveryFactory,
+            openCloudShares: _openCloudAccounts,
+            cloudCatalog: _catalog,
+          ),
+        ),
+      );
+      if (!mounted) return;
+      await _restoreSources();
+      if (!mounted) return;
+      if (_searchRun != null) {
+        _startSearch(_searchRun!.query);
+      }
+    } finally {
+      _managing = false;
+    }
+  }
+
+  Future<void> _submitSearch() async {
+    _searchFocus.unfocus();
+    await _sourcesReady;
+    await _historyReady;
+    await _catalogReady;
+    if (!mounted) return;
+    final query = _search.text.trim();
+    if (query.isEmpty) {
+      _showRecommendations();
+      return;
+    }
+    _saveHistory(
+      [
+        query,
+        ..._history.where(
+          (entry) => entry.toLowerCase() != query.toLowerCase(),
+        ),
+      ].take(50).toList(),
+    );
+    _startSearch(query);
+  }
+
+  void _saveHistory(List<String> entries) {
+    setState(() => _history = entries);
+    _historyWrites = _historyWrites
+        .then((_) async {
+          final prefs = await _historyReady;
+          if (!await prefs.setStringList(_historyKey, entries)) {
+            throw StateError('保存失败');
+          }
+        })
+        .catchError((Object _) => _message('搜索历史保存失败'));
+  }
+
+  Future<void> _showHistory() async {
+    await _historyReady;
+    if (!mounted) return;
+    final query = await showDialog<String>(
+      context: context,
+      builder: (context) => StatefulBuilder(
+        builder: (context, update) => AlertDialog(
+          title: const Text('搜索历史'),
+          content: SizedBox(
+            width: 450,
+            height: 320,
+            child: _history.isEmpty
+                ? const Center(child: Text('暂无搜索历史'))
+                : ListView(
+                    children: [
+                      for (final term in _history)
+                        ListTile(
+                          title: Text(term),
+                          onTap: () => Navigator.pop(context, term),
+                          trailing: IconButton(
+                            tooltip: '删除 $term',
+                            icon: const Icon(Icons.close),
+                            onPressed: () => update(
+                              () => _saveHistory(
+                                _history
+                                    .where((entry) => entry != term)
+                                    .toList(),
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+          ),
+          actions: [
+            if (_history.isNotEmpty)
+              TextButton(
+                onPressed: () => update(() => _saveHistory([])),
+                child: const Text('清空历史'),
+              ),
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('关闭'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (!mounted || query == null) return;
+    _search.text = query;
+    await _submitSearch();
+  }
+
+  void _startSearch(String query) {
+    if (_catalog.due) unawaited(_checkCatalogSilently());
+    final request = ++_request;
+    _searchRun?.cancel();
+    final run = _globalSearch.create(
+      query,
+      _catalog.searchSources(_sources).toList(),
+      onChanged: () {
+        if (mounted && request == _request) setState(() {});
+      },
+    );
+    setState(() {
+      _searchRun = run;
+      _showOtherResults = false;
+    });
+    run.start();
+  }
+
+  void _showRecommendations() {
+    _searchFocus.unfocus();
+    ++_request;
+    _searchRun?.cancel();
+    setState(() {
+      _searchRun = null;
+      _search.clear();
+    });
+  }
+
+  Future<void> _searchDetails() async {
+    final run = _searchRun;
+    if (run == null) return;
+    await showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('全源搜索详情'),
+        content: SizedBox(
+          width: 520,
+          height: 360,
+          child: ListView(
+            children: [
+              if (run.skipped > 0) Text('${run.skipped} 个尚未适配的源未参与搜索'),
+              for (final state in run.sources)
+                ListTile(
+                  title: Text(state.source.name),
+                  subtitle: Text(
+                    state.error ??
+                        (state.loading
+                            ? '正在搜索…'
+                            : state.page == 0
+                            ? (run.cancelled ? '已取消' : '等待搜索')
+                            : '源站返回 ${state.count} 条结果'),
+                  ),
+                ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('完成'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _open(CozySearchHit hit, {bool fromVariants = false}) async {
+    Widget? switchLine(BuildContext route) => fromVariants
+        ? TextButton(
+            onPressed: () => Navigator.of(route).pop(),
+            child: const Text('切换线路'),
+          )
+        : null;
+    if (_catalog.owns(hit.source)) {
+      final unavailable = await Navigator.of(context).push<bool>(
+        MaterialPageRoute(
+          builder: (route) => CozyCatalogTitle(
+            sourceAction: switchLine(route),
+            catalog: _catalog,
+            video: hit.video,
+            drive: _drive,
+          ),
+        ),
+      );
+      if (mounted && unavailable == true) {
+        setState(() => _unavailableShares.add(hit.video.id));
+        _message('已隐藏失效分享，可从其他结果继续播放');
+      }
+      return;
+    }
+    final searchAgain = await Navigator.push<bool>(
+      context,
+      MaterialPageRoute<bool>(
+        builder: (route) => CozyWatch(
+          engine: _catalog.engineFor(hit.source, _engine),
+          source: hit.source,
+          video: hit.video,
+          sourceAction: switchLine(route),
+        ),
+      ),
+    );
+    if (mounted && searchAgain == true) {
+      _search.text = hit.video.title;
+      await _submitSearch();
+    }
+  }
+
+  Widget _card({
+    required Key key,
+    required String title,
+    required String poster,
+    String? badge,
+    String? posterBadge,
+    required VoidCallback onTap,
+    Map<String, String> headers = const {},
+    Future<String> Function()? posterLookup,
+  }) => Card(
+    key: key,
+    clipBehavior: Clip.antiAlias,
+    child: InkWell(
+      onTap: onTap,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Expanded(
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                _posterImage(poster, headers, fallback: posterLookup),
+                if (posterBadge != null)
+                  Positioned(
+                    right: 6,
+                    bottom: 6,
+                    left: 6,
+                    child: Align(
+                      alignment: Alignment.bottomRight,
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          color: const Color(0xcc000000),
+                          borderRadius: BorderRadius.circular(5),
+                        ),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 3,
+                          ),
+                          child: Tooltip(
+                            message: posterBadge,
+                            child: Text(
+                              posterBadge,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: Theme.of(context).textTheme.labelSmall
+                                  ?.copyWith(color: const Color(0xffffffff)),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.all(12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(title, maxLines: 2, overflow: TextOverflow.ellipsis),
+                if (badge != null) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    badge,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.labelSmall,
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ],
+      ),
+    ),
+  );
+
+  Widget _posterImage(
+    String poster,
+    Map<String, String> headers, {
+    Future<String> Function()? fallback,
+  }) {
+    Widget missing() => fallback == null
+        ? const Icon(Icons.movie_outlined, size: 48)
+        : FutureBuilder<String>(
+            future: fallback(),
+            builder: (_, result) => _posterImage(
+              result.data ?? '',
+              CozyDoubanRecommendations.posterHeaders,
+            ),
+          );
+    final uri = Uri.tryParse(poster.trim());
+    if (uri == null ||
+        !{'https', 'http'}.contains(uri.scheme) ||
+        uri.host.isEmpty) {
+      return missing();
+    }
+    return Image(
+      image: CozyNetworkImage(uri.toString(), headers: headers),
+      fit: BoxFit.cover,
+      errorBuilder: (_, _, _) => missing(),
+    );
+  }
+
+  Future<void> _openResult(List<CozySearchHit> entries) async {
+    if (entries.length == 1) {
+      await _open(entries.single);
+      return;
+    }
+    final first = entries.first;
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => StatefulBuilder(
+          builder: (context, refresh) => Scaffold(
+            appBar: AppBar(title: Text(first.video.title)),
+            body: ListView(
+              padding: const EdgeInsets.all(16),
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                  child: Text('${first.source.name} · ${entries.length} 条线路'),
+                ),
+                for (final (index, hit) in entries.indexed)
+                  ListTile(
+                    leading: const Icon(Icons.play_circle_outline),
+                    title: Text(hit.video.title),
+                    subtitle: Text(
+                      _unavailableShares.contains(hit.video.id)
+                          ? '分享已失效'
+                          : '线路 ${index + 1}',
+                    ),
+                    enabled: !_unavailableShares.contains(hit.video.id),
+                    onTap: () async {
+                      await _open(hit, fromVariants: true);
+                      if (context.mounted) refresh(() {});
+                    },
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _searchCard(
+    (CozySource, String, String) key,
+    List<CozySearchHit> entries,
+  ) {
+    final first = entries.first;
+    final poster = entries
+        .map((hit) => hit.video.poster)
+        .firstWhere((url) => url.trim().isNotEmpty, orElse: () => '');
+    return _card(
+      key: ValueKey(key),
+      title: first.video.title,
+      poster: poster,
+      posterBadge: first.source.name,
+      posterLookup: () =>
+          _cloudPosters.find(first.video.title, year: first.video.year),
+      onTap: () => _openResult(entries),
+    );
+  }
+
+  Widget _recommendationGrid(List<CozyRecommendation> items) => LayoutBuilder(
+    builder: (context, constraints) {
+      var columns = (constraints.maxWidth / 155).ceil().clamp(1, 8);
+      if (items.length >= 10) {
+        while (columns > 2 && items.length % columns != 0) {
+          columns--;
+        }
+      }
+      return GridView.builder(
+        key: ValueKey('douban-${_page?.page}-$columns'),
+        gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+          crossAxisCount: columns,
+          childAspectRatio: .68,
+          crossAxisSpacing: 16,
+          mainAxisSpacing: 16,
+        ),
+        itemCount: items.length,
+        itemBuilder: (context, index) {
+          final movie = items[index];
+          return _card(
+            key: ValueKey('recommendation-${movie.id}'),
+            title: movie.title,
+            poster: movie.poster,
+            badge: movie.rating.isEmpty ? '豆瓣推荐' : '豆瓣 ${movie.rating}',
+            headers: CozyDoubanRecommendations.posterHeaders,
+            onTap: () {
+              _search.text = movie.title;
+              _submitSearch();
+            },
+          );
+        },
+      );
+    },
+  );
+
+  Widget _searchGrid(CozySearchRun run, List<CozySearchHit> hits) {
+    final groups = <(CozySource, String, String), List<CozySearchHit>>{};
+    for (final hit in hits) {
+      final title = cozyTitleKey(hit.video.title);
+      final key = (
+        hit.source,
+        title.isEmpty ? hit.video.title : title,
+        hit.video.year.trim(),
+      );
+      groups.putIfAbsent(key, () => []).add(hit);
+    }
+    final entries = groups.entries.toList();
+    return LayoutBuilder(
+      builder: (context, constraints) => GridView.builder(
+        key: ValueKey((run, _showOtherResults)),
+        gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+          crossAxisCount: (constraints.maxWidth / 144).floor().clamp(1, 8),
+          mainAxisExtent: 210,
+          mainAxisSpacing: 12,
+          crossAxisSpacing: 12,
+        ),
+        itemCount: entries.length,
+        itemBuilder: (context, index) =>
+            _searchCard(entries[index].key, entries[index].value),
+      ),
+    );
+  }
+
+  Future<bool?> _openAliShare({AliShareEntry? result}) => Navigator.of(context)
+      .push<bool>(
+        MaterialPageRoute(
+          builder: (_) => CozyAliSharePage(drive: _drive, result: result),
+        ),
+      );
+
+  Future<void> _openQuarkAccount() => Navigator.of(context)
+      .push<void>(MaterialPageRoute(builder: (_) => const CozyQuarkAccount()));
+
+  void _includeVerifiedSources() {
+    if (!mounted || _managing) return;
+    unawaited(_searchRun?.addSources(_catalog.searchSources(_sources)));
+  }
+
+  Future<List<CozyCatalogUpdate>> _updateCatalog() async {
+    final prefs = await _catalogReady;
+    try {
+      return await _catalog.update(
+        onVerified: _includeVerifiedSources,
+        repositories: cozyRepositories(
+          prefs.getStringList('cozytv.repositories'),
+          migrated: prefs.containsKey('cozytv.repositoryV4'),
+        ),
+      );
+    } finally {
+      await prefs.setString(_catalogKey, _catalog.snapshot);
+    }
+  }
+
+  Future<void> _checkCatalogSilently() async {
+    try {
+      await _updateCatalog();
+      _includeVerifiedSources();
+    } catch (_) {
+      // Searching can continue with the bundled and last verified addresses.
+    }
+  }
+
+  Future<void> _openCloudAccounts() => Navigator.of(context).push<void>(
+    MaterialPageRoute(
+      builder: (_) => Scaffold(
+        appBar: AppBar(title: const Text('网盘账号')),
+        body: ListView(
+          children: [
+            for (final provider in const [
+              CozyCloudProvider.alipan,
+              CozyCloudProvider.quark,
+            ])
+              ListTile(
+                leading: const Icon(Icons.cloud_outlined),
+                title: Text(provider.label),
+                subtitle: Text(
+                  provider == CozyCloudProvider.alipan
+                      ? '在 CozyTV 管理授权'
+                      : '在 CozyTV 扫码登录、退出或切换账号',
+                ),
+                onTap: provider == CozyCloudProvider.alipan
+                    ? _openAliShare
+                    : _openQuarkAccount,
+              ),
+          ],
+        ),
+      ),
+    ),
+  );
+
+  @override
+  void dispose() {
+    ++_request;
+    ++_recommendationRequest;
+    _searchRun?.cancel();
+    _searchFocus.dispose();
+    _search.dispose();
+    _recommendations.close();
+    _engine.close();
+    if (widget.cloudCatalog == null) _catalog.close();
+    if (widget.cloudPosters == null) _cloudPosters.close();
+    if (widget.drive == null) _drive.close();
+    super.dispose();
+  }
+
+  Widget _searchField() => Focus(
+    focusNode: _searchFocus,
+    canRequestFocus: false,
+    skipTraversal: true,
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        TextField(
+          controller: _search,
+          textInputAction: TextInputAction.search,
+          onSubmitted: (_) => _submitSearch(),
+          onTapOutside: (_) => _searchFocus.unfocus(),
+          decoration: InputDecoration(
+            hintText: '搜索全部内容源',
+            border: const OutlineInputBorder(),
+            suffixIcon: IconButton(
+              onPressed: _submitSearch,
+              icon: const Icon(Icons.search),
+            ),
+          ),
+        ),
+        ListenableBuilder(
+          listenable: _searchSuggestionChanges,
+          builder: (context, _) {
+            if (!_searchFocus.hasFocus) return const SizedBox.shrink();
+            final prefix = _search.text.trim().toLowerCase();
+            final matches = _history
+                .where((term) => term.toLowerCase().startsWith(prefix))
+                .toList();
+            if (matches.isEmpty) return const SizedBox.shrink();
+            return TextFieldTapRegion(
+              child: Card(
+                margin: const EdgeInsets.only(top: 4),
+                clipBehavior: Clip.antiAlias,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxHeight: 152),
+                  child: ListView.builder(
+                    primary: false,
+                    shrinkWrap: true,
+                    padding: EdgeInsets.zero,
+                    itemCount: matches.length,
+                    itemBuilder: (context, index) {
+                      final term = matches[index];
+                      return ListTile(
+                        dense: true,
+                        leading: const Icon(Icons.history),
+                        title: Text(
+                          term,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        onTap: () {
+                          _search.text = term;
+                          _submitSearch();
+                        },
+                      );
+                    },
+                  ),
+                ),
+              ),
+            );
+          },
+        ),
+      ],
+    ),
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    final run = _searchRun;
+    final results =
+        (_showOtherResults ? run?.otherHits : run?.matchedHits) ??
+        <CozySearchHit>[];
+    final hits = results
+        .where(
+          (hit) =>
+              !_catalog.owns(hit.source) ||
+              !_unavailableShares.contains(hit.video.id),
+        )
+        .toList();
+    final recommendations = _page?.items ?? <CozyRecommendation>[];
+    final keyboard = MediaQuery.viewInsetsOf(context).bottom > 0;
+    final compact = keyboard || MediaQuery.sizeOf(context).height < 500;
+    return Scaffold(
+      // The search box stays at the top while suggestions cover the grid.
+      resizeToAvoidBottomInset: false,
+      appBar: AppBar(
+        title: const Text('CozyTV'),
+        actions: [
+          IconButton(
+            tooltip: '搜索历史',
+            onPressed: _showHistory,
+            icon: const Icon(Icons.history),
+          ),
+          TextButton.icon(
+            onPressed: _manageSources,
+            icon: const Icon(Icons.settings_input_component),
+            label: const Text('源管理'),
+          ),
+          const SizedBox(width: 12),
+        ],
+      ),
+      body: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 1400),
+          child: SafeArea(
+            top: false,
+            minimum: EdgeInsets.all(compact ? 8 : 20),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (!compact) ...[
+                  Text(
+                    run == null ? '豆瓣推荐' : '全源搜索',
+                    style: Theme.of(context).textTheme.headlineSmall,
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    run == null
+                        ? '发现好电影，点击影片即可全源查找播放。'
+                        : '优先展示完整片名匹配，源站的其他返回单独列出。',
+                  ),
+                  const SizedBox(height: 16),
+                ],
+                Row(
+                  key: const ValueKey('search-row'),
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(child: _searchField()),
+                    if (run != null) ...[
+                      const SizedBox(width: 8),
+                      TextButton(
+                        onPressed: _showRecommendations,
+                        child: const Text('返回推荐'),
+                      ),
+                    ],
+                  ],
+                ),
+                SizedBox(height: compact ? 4 : 16),
+                if (!keyboard && run != null) ...[
+                  if (run.running)
+                    LinearProgressIndicator(
+                      value: run.batchTotal == 0
+                          ? null
+                          : run.completed / run.batchTotal,
+                    ),
+                  Wrap(
+                    spacing: 12,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      Text(
+                        '全源搜索 · ${run.cancelled
+                            ? '已停止'
+                            : run.running
+                            ? '搜索中'
+                            : '已完成'} · ${run.completed}/${run.batchTotal} 次请求 · ${run.matchedHits.length} 条片名匹配${run.failures == 0 ? '' : ' · ${run.failures} 个失败'}',
+                      ),
+                      TextButton(
+                        onPressed: _searchDetails,
+                        child: const Text('搜索详情'),
+                      ),
+                      if (run.running)
+                        TextButton(
+                          onPressed: run.cancel,
+                          child: const Text('停止搜索'),
+                        ),
+                      if (!run.running && !run.cancelled && run.failures > 0)
+                        TextButton(
+                          onPressed: run.retryFailed,
+                          child: const Text('重试失败源'),
+                        ),
+                    ],
+                  ),
+                  if (run.otherHits.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 8),
+                      child: Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          ChoiceChip(
+                            selected: !_showOtherResults,
+                            label: Text('片名匹配 (${run.matchedHits.length})'),
+                            onSelected: (_) =>
+                                setState(() => _showOtherResults = false),
+                          ),
+                          ChoiceChip(
+                            selected: _showOtherResults,
+                            label: Text('其他返回 (${run.otherHits.length})'),
+                            onSelected: (_) =>
+                                setState(() => _showOtherResults = true),
+                          ),
+                        ],
+                      ),
+                    ),
+                ] else if (!keyboard) ...[
+                  if (_loading) const LinearProgressIndicator(),
+                  if (_recommendationError != null)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '推荐加载失败：$_recommendationError',
+                            maxLines: 3,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          TextButton(
+                            onPressed: _loading
+                                ? null
+                                : () => _loadRecommendations(
+                                    page: _requestedPage,
+                                    refresh: true,
+                                  ),
+                            child: const Text('重试推荐'),
+                          ),
+                        ],
+                      ),
+                    ),
+                ],
+                const SizedBox(height: 8),
+                Expanded(
+                  child: (run == null ? recommendations.isEmpty : hits.isEmpty)
+                      ? Center(
+                          child: Text(
+                            run != null
+                                ? (run.running
+                                      ? '正在搜索，结果会陆续显示…'
+                                      : _showOtherResults
+                                      ? '没有其他返回结果'
+                                      : '未找到完整片名匹配，可查看其他返回结果或继续加载更多')
+                                : _loading
+                                ? '正在加载豆瓣推荐…'
+                                : _recommendationError != null
+                                ? '暂时无法获取豆瓣推荐，请稍后重试'
+                                : '本页暂无更多推荐',
+                          ),
+                        )
+                      : run == null
+                      ? _recommendationGrid(recommendations)
+                      : _searchGrid(run, hits),
+                ),
+                if (run == null && !keyboard)
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      IconButton(
+                        tooltip: '上一页',
+                        onPressed: !_loading && _page != null && _page!.page > 1
+                            ? () => _loadRecommendations(page: _page!.page - 1)
+                            : null,
+                        icon: const Icon(Icons.chevron_left),
+                      ),
+                      Text('第 ${_page?.page ?? 1} 页 · 推荐来自豆瓣'),
+                      IconButton(
+                        tooltip: '下一页',
+                        onPressed: !_loading && (_page?.hasMore ?? false)
+                            ? () => _loadRecommendations(page: _page!.page + 1)
+                            : null,
+                        icon: const Icon(Icons.chevron_right),
+                      ),
+                    ],
+                  ),
+                if (!keyboard && run != null && run.hasMore && !run.cancelled)
+                  Center(
+                    child: TextButton.icon(
+                      onPressed: run.running ? null : run.loadMore,
+                      icon: const Icon(Icons.expand_more),
+                      label: const Text('加载更多搜索结果'),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _AliDeviceSession implements AliSessionStore {
+  const _AliDeviceSession();
+  static const _key = 'cozytv.alipan.refresh';
+  static const _storage = FlutterSecureStorage(
+    mOptions: MacOsOptions(usesDataProtectionKeychain: false),
+  );
+
+  @override
+  Future<String?> read() => _storage.read(key: _key);
+
+  @override
+  Future<void> write(String? token) => token == null
+      ? _storage.delete(key: _key)
+      : _storage.write(key: _key, value: token);
+}

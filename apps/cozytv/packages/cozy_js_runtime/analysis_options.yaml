@@ -1,0 +1,5 @@
+# Upstream binding style is retained to make upstream updates reviewable.
+analyzer:
+  exclude:
+    - lib/**
+    - hook/**
