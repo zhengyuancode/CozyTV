@@ -31,6 +31,12 @@ Windows 开发环境可通过 Git Bash 执行 bootstrap，随后运行 `flutter 
 
 可以输入自己的 JSON 采集 API，或配置 URL。配置加载成功不代表所有站点都受支持；接口返回地址也不代表解码播放已验证。
 
+## 同版本测试 macOS 和 iOS
+
+[下载 Mac 版 CozyTV.dmg](https://github.com/zhengyuancode/CozyTV/releases/latest/download/CozyTV.dmg) · [下载 iPhone / iPad 版 CozyTV.ipa](https://github.com/zhengyuancode/CozyTV/releases/latest/download/CozyTV.ipa) · [发布记录与 SHA-256 校验文件](https://github.com/zhengyuancode/CozyTV/releases)
+
+Mac 上打开 DMG，将 CozyTV 拖到「应用程序」。更新前退出运行中的旧版。Mac 安装包采用本地签名，未经过 Apple 公证。需要自行构建时，在 `apps/cozytv` 下运行 `bash tool/build_dmg.sh`，生成 `build/macos/dmg/CozyTV.dmg`。两端使用同一份客户端源码、版本号和构建号，登录状态、历史记录和源配置各自保存在本机。
+
 ## 安装到自己的 iPhone
 
 使用这台 Mac 和 Xcode 就能安装到本人的 iPhone，最低支持 iOS 15。免费 Apple 账号可使用 Personal Team，开发描述文件有效期为 7 天。到期后用相同账号、应用标识符和设备重新运行即可。建议保留手机上的旧应用，直接覆盖安装。[Apple 个人设备开发说明](https://developer.apple.com/help/account/basics/about-your-developer-account)
@@ -45,16 +51,11 @@ Windows 开发环境可通过 Git Bash 执行 bootstrap，随后运行 `flutter 
 
 ### 用 SideInstaller 更新已安装的 iPhone 或 iPad
 
-**固定下载地址**　[CozyTV.ipa](https://github.com/zhengyuancode/CozyTV/releases/latest/download/CozyTV.ipa) · [发布记录与 SHA-256](https://github.com/zhengyuancode/CozyTV/releases)
+在 SideInstaller 的「自定义安装」里选择「提供链接」，粘贴 `https://github.com/zhengyuancode/CozyTV/releases/latest/download/CozyTV.ipa`，使用原账号、团队和应用标识覆盖安装。
 
-在「快捷指令」新建「更新 CozyTV」，依次添加以下操作，解锁设备后运行。
+也可以在「快捷指令」新建「更新 CozyTV」。打开 SideInstaller，连接 Loopback，等待连接就绪，再执行「Install IPA from URL」并填入上面的固定地址。安装完成后断开 Loopback。日常续签仍使用「Refresh All Apps」。
 
-1. 「URL」填入 `https://github.com/zhengyuancode/CozyTV/releases/latest/download/CozyTV.ipa`，用「获取 URL 内容」以 GET 下载。
-2. 「设定名称」将下载结果命名为 `CozyTV.ipa`，用「设定变量」保存为「安装包」。
-3. 打开 SideInstaller，连接 Loopback，等待连接就绪。可先设为等待 5 秒。
-4. 选择 SideInstaller 的「Install IPA」，文件指定为变量「安装包」。沿用原账号、团队和应用标识覆盖安装。完成后断开 Loopback。日常续签仍使用「Refresh All Apps」。
-
-#### 发布新版本
+## 同时发布 Mac 和 iOS 新版本
 
 在 `apps/cozytv/pubspec.yaml` 递增版本和构建号，提交代码并推送到主分支。给该提交打与版本号一致的标签，例如版本 `0.1.6+14` 对应以下命令。
 
@@ -63,9 +64,9 @@ git tag v0.1.6
 git push origin refs/tags/v0.1.6
 ```
 
-[CozyTV iOS 工作流](https://github.com/zhengyuancode/CozyTV/actions/workflows/cozytv-ios.yml) 在 macOS 上执行检查、测试和未签名真机构建，核对包名、版本和构建号后发布 IPA 和校验文件。无需上传 Apple 账号或证书。普通提交不会发布，手动运行工作流只生成测试用构建产物。发布后保留附件名 `CozyTV.ipa`，避免将不含该文件的其他版本设为 Latest。
+[CozyTV 双平台工作流](https://github.com/zhengyuancode/CozyTV/actions/workflows/cozytv-ios.yml) 执行静态检查和测试，依次构建 iOS 真机包与 macOS 磁盘映像。两个安装包都通过版本和完整性校验后，才发布同一个 Release。无需上传 Apple 账号或证书。普通提交不会发布，手动运行工作流只生成测试产物。请保留附件名 `CozyTV.ipa` 和 `CozyTV.dmg`，避免将缺少任一安装包的其他版本设为 Latest。
 
-#### 本地构建与传输
+### 本地构建与传输 IPA
 
 1. 在 Mac 上更新 `pubspec.yaml` 的版本号与构建号，例如 `0.1.5+13`。在 `apps/cozytv` 目录执行 `bash tool/build_ipa.sh`。脚本构建未签名的真机 Release 包，压缩校验通过后替换 `build/ios/ipa/CozyTV.ipa`。如需使用其他 Flutter 工具目录，可设置 `COZY_TOOLS`。
 2. 用隔空投送把这个文件保存到 iPad 的「文件」，或者将它放入自己可访问的 iCloud 云盘固定目录。如果希望构建后直接写入指定同步文件夹，运行 `COZY_IPA_DIR="你的同步文件夹绝对路径" bash tool/build_ipa.sh`。默认只在本机生成。
