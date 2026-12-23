@@ -28,6 +28,56 @@ CozyPage page(String title, {int number = 1, int pages = 1}) =>
 
 void main() {
   test(
+    'empty literal results trigger bounded typo recovery with isolated paging',
+    () async {
+      final calls = <String>[];
+      final engine = SearchEngine((s, q, n) async {
+        calls.add(q);
+        if (q == '两京十伍日') return CozyPage([], 1, 1);
+        return CozyPage(
+          [
+            const CozyVideo(id: '1', title: '两京十五日'),
+            const CozyVideo(id: '2', title: '两京旧事'),
+          ],
+          1,
+          200,
+        );
+      });
+      addTearDown(engine.close);
+      final run = CozyGlobalSearch(engine)
+          .create('两京十伍日', [source('a')], suggestSimilar: true);
+      await run.start();
+      expect(calls, ['两京十伍日', '两京']);
+      expect(run.showingSimilar, isTrue);
+      expect(run.primaryHits.single.video.title, '两京十五日');
+      expect(run.matchedHits, isEmpty);
+      expect(run.otherHits, isEmpty);
+      expect(run.completed, run.batchTotal);
+      expect(run.hasMore, isFalse);
+    },
+  );
+
+  test(
+    'an exact match supersedes suggestions and stops followup searches',
+    () async {
+      final calls = <String>[];
+      final engine = SearchEngine((s, q, n) async {
+        calls.add(q);
+        return page(s.id == 'a' ? '三体世界' : '三体世介');
+      });
+      addTearDown(engine.close);
+      final run = CozyGlobalSearch(engine)
+          .create('三体世介', [source('a')], suggestSimilar: true);
+      await run.start();
+      expect(run.showingSimilar, isTrue);
+      await run.addSources([source('b')]);
+      expect(run.showingSimilar, isFalse);
+      expect(run.primaryHits.single.video.title, '三体世介');
+      expect(run.otherHits.single.video.title, '三体世界');
+      expect(calls, ['三体世介', '三体世介']);
+    },
+  );
+  test(
     'classify drive-only search hits without guessing from movie titles',
     () {
       final ordinary = source('movies');

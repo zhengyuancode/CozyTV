@@ -86,7 +86,7 @@ class _CozySearchSuggestionsState extends State<CozySearchSuggestions> {
         starts.add(name);
       } else if (key.contains(prefix)) {
         contains.add(name);
-      } else if (_remote.contains(name)) {
+      } else if (_remote.contains(name) || cozySimilarTitle(query, name)) {
         // The catalog can also match a translated title or alias.
         related.add(name);
       }

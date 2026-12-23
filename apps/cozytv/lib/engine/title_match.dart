@@ -35,3 +35,41 @@ String cozyTitleKey(String value) {
     '',
   );
 }
+
+/// Search suggestions only. Playback, rooms and comment matching must keep
+/// using exact identities. Compare Unicode scalars, allowing one edit.
+bool cozySimilarTitle(String query, String title) {
+  final a = cozyTitleKey(query), b = cozyTitleKey(title);
+  if (a == b || a.length > 128 || b.length > 128) return false;
+  final x = a.runes.toList(), y = b.runes.toList();
+  if (x.length < 3 || y.length < 3 || (x.length - y.length).abs() > 1) {
+    return false;
+  }
+  final markers = RegExp(r'^[不非无未没]|\d+|第[一二三四五六七八九十]+[季部]');
+  String signature(String s) =>
+      markers.allMatches(s).map((m) => m[0]).join('/');
+  if (signature(a) != signature(b)) return false;
+
+  var i = 0;
+  while (i < x.length && i < y.length && x[i] == y[i]) {
+    i++;
+  }
+  var endX = x.length, endY = y.length;
+  while (endX > i && endY > i && x[endX - 1] == y[endY - 1]) {
+    endX--;
+    endY--;
+  }
+  return (endX - i <= 1 && endY - i <= 1) ||
+      (endX - i == 2 && endY - i == 2 && x[i] == y[i + 1] && x[i + 1] == y[i]);
+}
+
+/// Retry small parts of the submitted title only on already queried sources.
+List<String> cozySearchFragments(String query) {
+  final key = cozyTitleKey(query);
+  if (!RegExp(r'^[a-z0-9\u3400-\u9fff]{3,48}$').hasMatch(key)) return [];
+  final size = key.length ~/ 2;
+  return {
+    key.substring(0, size < 2 ? 2 : size),
+    key.substring(key.length - size),
+  }.toList();
+}

@@ -19,12 +19,14 @@ class DanmakuSearchDialog extends StatefulWidget {
     required this.positionMs,
     required this.allPlatforms,
     required this.canMerge,
+    this.current,
   });
 
   final CozyDanmakuClient client;
   final String title, filter;
   final int Function() positionMs;
   final bool allPlatforms, canMerge;
+  final DanmakuEpisode? current;
 
   @override
   State<DanmakuSearchDialog> createState() => _DanmakuSearchState();
@@ -39,10 +41,20 @@ class _DanmakuSearchState extends State<DanmakuSearchDialog> {
   List<DanmakuEpisode> _episodes = const [];
   String? _message;
   bool _busy = false;
+  DanmakuEpisode? _pending;
+
+  bool _isSelected(DanmakuEpisode episode) {
+    final selected = _pending ?? widget.current;
+    return selected != null &&
+        selected.platform == episode.platform &&
+        selected.album == episode.album &&
+        selected.cid == episode.cid;
+  }
+
   bool _merge = false;
-  late DanmakuPlatform? _platform = widget.allPlatforms
-      ? null
-      : DanmakuPlatform.bili;
+  late DanmakuPlatform? _platform =
+      widget.current?.platform ??
+      (widget.allPlatforms ? null : DanmakuPlatform.bili);
   String _description(DanmakuShow show) => [
     DanmakuPlatform.forShow(show.id).label,
     if (show.description.isNotEmpty) show.description,
@@ -63,6 +75,7 @@ class _DanmakuSearchState extends State<DanmakuSearchDialog> {
 
   void _clear({bool keepShows = false}) {
     _request++;
+    _pending = null;
     _busy = false;
     _message = null;
     _episodes = const [];
@@ -115,7 +128,9 @@ class _DanmakuSearchState extends State<DanmakuSearchDialog> {
       final rows = await widget.client.episodes(show.id);
       if (!mounted || !_current(request)) return;
       setState(() {
-        _episodes = rows;
+        _episodes = {for (final e in rows) (e.platform, e.album, e.cid): e}
+            .values
+            .toList();
         _busy = false;
         if (rows.isEmpty) _message = '这个版本没有可选的剧集，请换个版本';
       });
@@ -130,7 +145,11 @@ class _DanmakuSearchState extends State<DanmakuSearchDialog> {
 
   Future<void> _choose(DanmakuEpisode episode) async {
     FocusScope.of(context).unfocus();
+    // A second tap supersedes a slow earlier download. Only the latest
+    // request can dismiss the sheet or change its status.
+    if (_busy && (_pending == null || _pending == episode)) return;
     final request = ++_request;
+    _pending = episode;
     setState(() {
       _busy = true;
       _message = null;
@@ -141,7 +160,9 @@ class _DanmakuSearchState extends State<DanmakuSearchDialog> {
       if (track.comments.isNotEmpty) {
         Navigator.pop<DanmakuSelection>(context, (
           title: _title.text.trim(),
-          filter: filter,
+          filter: filter.isEmpty
+              ? ''
+              : (episode.title.isEmpty ? filter : episode.title),
           episode: episode,
           track: track,
           merge: _merge,
@@ -153,7 +174,10 @@ class _DanmakuSearchState extends State<DanmakuSearchDialog> {
       if (!mounted || !_current(request)) return;
       _message = '弹幕加载失败，请重试';
     }
-    setState(() => _busy = false);
+    setState(() {
+      _pending = null;
+      _busy = false;
+    });
   }
 
   @override
@@ -255,7 +279,11 @@ class _DanmakuSearchState extends State<DanmakuSearchDialog> {
               icon: const Icon(Icons.search),
               label: const Text('搜索弹幕'),
             ),
-            if (_busy) const LinearProgressIndicator(),
+            // Keep row positions stable while fetching the chosen track.
+            SizedBox(
+              height: 4,
+              child: _busy ? const LinearProgressIndicator() : null,
+            ),
             if (_selected case final show?)
               ListTile(
                 contentPadding: EdgeInsets.zero,
@@ -291,9 +319,13 @@ class _DanmakuSearchState extends State<DanmakuSearchDialog> {
             for (final item in matches)
               ListTile(
                 contentPadding: EdgeInsets.zero,
+                key: ValueKey((item.platform, item.album, item.cid)),
                 title: Text(item.label),
-                trailing: const Icon(Icons.chat_bubble_outline),
-                onTap: _busy ? null : () => _choose(item),
+                selected: _isSelected(item),
+                trailing: Icon(
+                  _isSelected(item) ? Icons.check : Icons.chat_bubble_outline,
+                ),
+                onTap: () => _choose(item),
               ),
           ],
         ),

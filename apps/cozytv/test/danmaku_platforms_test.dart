@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:cozytv/engine/danmaku.dart';
 import 'package:cozytv/engine/danmaku_sync.dart';
 import 'package:cozytv/ui/danmaku.dart';
+import 'package:cozytv/ui/danmaku_settings.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -22,6 +23,32 @@ http.Response mango(int ms) => json({
   },
 });
 void main() {
+  test(
+    'Youku trailer stage must not capture the following full episode ID',
+    () async {
+      final client = CozyDanmakuClient(
+        client: MockClient(
+          (r) async => http.Response.bytes(
+            utf8.encode(
+              jsonEncode([
+                {'stage': 1, 'videoType': '预告'},
+                {
+                  'stage': 2,
+                  'videoType': '正片',
+                  'action': {'type': 'JUMP_TO_VIDEO', 'value': 'vid002'},
+                },
+              ]),
+            ),
+            200,
+          ),
+        ),
+      );
+      addTearDown(client.close);
+      final episodes = await client.episodes('youku:series');
+      expect(episodes.single.cid, 'vid002');
+      expect(episodes.single.label, '第2集');
+    },
+  );
   test('ignore trailers and unavailable platforms, check exact episode, year, season and length', () async {
     final pages = <String>[];
     final client = CozyDanmakuClient(
@@ -243,6 +270,22 @@ void main() {
       expect(dm.comments.length, 3);
       await tap(first);
       expect(dm.comments.length, first == '芒果TV' ? 1 : 2);
+      final local = dm.comments.toList();
+      final host = CozyDanmakuSettings()
+        ..localPlatforms =
+            DanmakuPlatform.bili.roomBit | DanmakuPlatform.mango.roomBit;
+      addTearDown(host.dispose);
+      dm.settings.followOffset(0, style: host.style);
+      await tester.pumpAndSettle();
+      expect(find.text('弹幕来源跟随房主'), findsOneWidget);
+      expect(dm.comments, hasLength(3));
+      host.localPlatforms = DanmakuPlatform.qq.roomBit;
+      dm.settings.followOffset(0, style: host.style);
+      await tester.pumpAndSettle();
+      expect(dm.comments, local);
+      dm.settings.followOffset(null);
+      await tester.pumpAndSettle();
+      expect(dm.comments, local);
       await tester.tap(find.byIcon(Icons.close));
       await tester.pumpAndSettle();
       await tap('自定义搜索');

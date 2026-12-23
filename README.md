@@ -4,7 +4,7 @@ CozyTV 是一款基于 Flutter 的跨平台视频播放器。macOS、iOS 和 Win
 
 [下载与更新记录](https://github.com/zhengyuancode/CozyTV/releases) · [客户端说明](apps/cozytv/README.md) · [本地开发](#本地开发) · [免责声明](#免责声明)
 
-当前版本为 **v0.1.7（Build 59）**。使用「一起看」时，建议双方安装相同构建版本。
+当前源码版本为 **v0.1.8（Build 60）**。使用「一起看」时，建议双方安装相同构建版本。
 
 ## 免责声明
 

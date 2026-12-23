@@ -65,6 +65,9 @@ class RoomPlayback implements RoomSyncHost {
   Timer? _check;
 
   bool get following => _following != null;
+  // A guest can pause following without leaving the room. Only the host
+  // may change the shared episode or line until the session ends.
+  bool get sourceLocked => inRoom && !room.host;
   int? _joined;
 
   bool get inRoom =>
@@ -87,6 +90,7 @@ class RoomPlayback implements RoomSyncHost {
       sync: _round,
       target: _target,
       offsetMs: settings?.offsetMs,
+      style: settings?.style,
       episode: video.match.number,
       season: video.match.season,
       revision: _revision,
@@ -122,7 +126,7 @@ class RoomPlayback implements RoomSyncHost {
     _originalRate = player.state.rate;
 
     _seen = null;
-    settings?.followOffset(room.remote!.offsetMs);
+    settings?.followOffset(room.remote!.offsetMs, style: room.remote!.style);
     _report();
     _changed();
   }
@@ -317,6 +321,7 @@ class RoomPlayback implements RoomSyncHost {
       title: video.title,
       target: video.target,
       offsetMs: video.offsetMs,
+      style: video.style,
       episode: video.episode,
       season: video.season,
       revision: video.revision,
@@ -384,7 +389,7 @@ class RoomPlayback implements RoomSyncHost {
         return;
       }
       if (!_valid(frame)) return;
-      settings?.followOffset(frame.offsetMs);
+      settings?.followOffset(frame.offsetMs, style: frame.style);
       final preparing = _round != frame.sync;
       final running = !preparing && frame.playing && !frame.buffering;
       if (!running && player.state.playing) await player.pause();

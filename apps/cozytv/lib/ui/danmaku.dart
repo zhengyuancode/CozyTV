@@ -139,7 +139,8 @@ class CozyDanmaku extends ChangeNotifier {
     _position?.cancel();
     _position = null;
     _tracks.clear();
-    _selected.clear();
+    _localSelection.clear();
+    settings.localPlatforms = 0;
     _year = year;
     _clock.value = 0;
     _line = line;
@@ -168,16 +169,32 @@ class CozyDanmaku extends ChangeNotifier {
   int get positionMs => _clock.value;
   StreamSubscription<Duration>? _position;
   final _tracks = <DanmakuPlatform, DanmakuTrack>{};
-  final _selected = <DanmakuPlatform>{};
+  final _localSelection = <DanmakuPlatform>{};
+  int _lastPlatforms = 0;
+
+  // Only reuse tracks that this device has already matched. A peer cannot
+  // provide a URL or enable a provider on the guest's behalf.
+  Set<DanmakuPlatform>? get _roomSelection {
+    final mask = settings.roomPlatforms;
+    if (mask == 0) return null;
+    final wanted = DanmakuPlatform.values
+        .where((p) => (p.roomBit & mask) != 0)
+        .toSet();
+    return wanted.every(_tracks.containsKey) ? wanted : null;
+  }
+
+  Set<DanmakuPlatform> get _selected => _roomSelection ?? _localSelection;
   SharedPreferences? _prefs;
   bool _lastAuto = true;
   bool _refreshing = false;
   int? _lastBucket;
 
   void _refreshTime() {
-    if (_lastAuto != settings.automatic) {
+    final switched = _lastPlatforms != settings.roomPlatforms;
+    if (switched || _lastAuto != settings.automatic) {
+      _lastPlatforms = settings.roomPlatforms;
       _lastAuto = settings.automatic;
-      if (_selected.length > 1) {
+      if (switched || _selected.length > 1) {
         _rebuildComments();
         _lastBucket = null;
       }
@@ -188,7 +205,11 @@ class CozyDanmaku extends ChangeNotifier {
   }
 
   void _bindSelection() {
-    final selected = _selected.map((p) => _tracks[p]!).toList();
+    settings.localPlatforms = _localSelection.fold(
+      0,
+      (mask, p) => mask | p.roomBit,
+    );
+    final selected = _localSelection.map((p) => _tracks[p]!).toList();
     final first = selected.first.episode;
     _reference = selected.length == 1 ? first.timeline : const CozyTimeline();
     settings.bind(_prefs!, [
@@ -198,7 +219,7 @@ class CozyDanmaku extends ChangeNotifier {
       if (selected.length == 1 && first.platform == DanmakuPlatform.bili)
         'bilibili'
       else
-        ...(_selected.map((p) => p.name).toList()..sort()),
+        ...(_localSelection.map((p) => p.name).toList()..sort()),
       if (_manual != null)
         for (final item in selected) item.episode.cid,
     ]);
@@ -263,16 +284,18 @@ class CozyDanmaku extends ChangeNotifier {
         FilterChip(
           label: Text(platform.label),
           selected: _selected.contains(platform),
-          onSelected: (value) {
-            if (value) {
-              _selected.add(platform);
-            } else if (_selected.length > 1) {
-              _selected.remove(platform);
-            } else {
-              return;
-            }
-            _bindSelection();
-          },
+          onSelected: _roomSelection != null
+              ? null
+              : (value) {
+                  if (value) {
+                    _localSelection.add(platform);
+                  } else if (_selected.length > 1) {
+                    _localSelection.remove(platform);
+                  } else {
+                    return;
+                  }
+                  _bindSelection();
+                },
         ),
     ],
   );
@@ -305,7 +328,8 @@ class CozyDanmaku extends ChangeNotifier {
     if (_manual != null && _online) return;
     final request = ++_request;
     _tracks.clear();
-    _selected.clear();
+    _localSelection.clear();
+    settings.localPlatforms = 0;
     var metadata = const CozyTimeline();
     void capture(CozyTimeline timeline) => metadata = timeline;
     loading = true;
@@ -358,7 +382,7 @@ class CozyDanmaku extends ChangeNotifier {
           for (final track in tracks) {
             _tracks[track.episode.platform] = track;
           }
-          _selected.add(tracks.first.episode.platform);
+          _localSelection.add(tracks.first.episode.platform);
           _bindSelection();
           return;
         }
@@ -398,6 +422,7 @@ class CozyDanmaku extends ChangeNotifier {
         positionMs: () => positionMs,
         allPlatforms: _multi,
         canMerge: _selected.isNotEmpty,
+        current: _currentManual,
         title:
             _manual?.title ??
             (CozyDanmakuClient.validTitle(_title) ? _title : ''),
@@ -409,22 +434,34 @@ class CozyDanmaku extends ChangeNotifier {
     );
     if (choice == null || _disposed || request != _request) return;
     final prefs = await SharedPreferences.getInstance();
-    if (_disposed || request != _request || !_online) return;
+    if (_disposed ||
+        request != _request ||
+        !_online ||
+        _roomSelection != null) {
+      return;
+    }
     _request++;
     _manual = choice;
     _matched = true;
     status = null;
     _prefs = prefs;
-    if (!choice.merge) _selected.clear();
+    if (!choice.merge) _localSelection.clear();
     _tracks[choice.episode.platform] = choice.track;
-    _selected.add(choice.episode.platform);
+    _localSelection.add(choice.episode.platform);
     _bindSelection();
+  }
+
+  DanmakuEpisode? get _currentManual {
+    final episode = _manual?.episode;
+    return episode != null && _selected.contains(episode.platform)
+        ? episode
+        : null;
   }
 
   bool get _canSearch => _online && !loading && (status != null || _matched);
 
   Widget _searchButton(BuildContext context) => TextButton(
-    onPressed: () => _customSearch(context),
+    onPressed: _roomSelection != null ? null : () => _customSearch(context),
     child: const Text('自定义搜索'),
   );
 
@@ -475,8 +512,16 @@ class CozyDanmaku extends ChangeNotifier {
                     builder: (context, _) => Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
+                        if (_currentManual case final episode?)
+                          Text(
+                            '已选 ${episode.platform.label} · ${episode.label}',
+                          ),
                         if (_tracks.length > 1) ...[
-                          const Text('选择弹幕来源，可多选合并'),
+                          Text(
+                            _roomSelection == null
+                                ? '选择弹幕来源，可多选合并'
+                                : '弹幕来源跟随房主',
+                          ),
                           _sources(),
                         ],
                         if (_online && !loading) _searchButton(context),
@@ -501,6 +546,7 @@ class CozyDanmaku extends ChangeNotifier {
   }
 
   void _panel(BuildContext context, Player player, {bool episodes = false}) {
+    if (episodes && roomPlayback?.sourceLocked == true) return;
     showDialog<void>(
       context: context,
       builder: (ctx) {
@@ -550,7 +596,10 @@ class CozyDanmaku extends ChangeNotifier {
                                 selected: selected == ep,
                                 onSelected: (_) {
                                   Navigator.pop(ctx);
-                                  if (selected != ep) selectEpisode?.call(ep);
+                                  if (selected != ep &&
+                                      roomPlayback?.sourceLocked != true) {
+                                    selectEpisode?.call(ep);
+                                  }
                                 },
                               ),
                           ],
@@ -759,14 +808,22 @@ class CozyDanmaku extends ChangeNotifier {
                   null => const SizedBox.shrink(),
                 },
               ),
-              if (lines.isNotEmpty)
-                TextButton(
-                  onPressed: () => _panel(ctx, player, episodes: true),
-                  child: const Text(
-                    '选集',
-                    style: TextStyle(color: Colors.white),
-                  ),
-                ),
+              ListenableBuilder(
+                listenable: Listenable.merge([
+                  this,
+                  roomPlayback?.room ?? watchRoom,
+                ]),
+                builder: (_, _) =>
+                    lines.isEmpty || roomPlayback?.sourceLocked == true
+                    ? const SizedBox.shrink()
+                    : TextButton(
+                        onPressed: () => _panel(ctx, player, episodes: true),
+                        child: const Text(
+                          '选集',
+                          style: TextStyle(color: Colors.white),
+                        ),
+                      ),
+              ),
               IconButton(
                 tooltip: '弹幕设置',
                 onPressed: () => _danmakuPanel(ctx),
@@ -931,9 +988,17 @@ class CozyDanmaku extends ChangeNotifier {
                     '${_matched ? _selected.map((p) => p.label).join("+") : "片源"}弹幕 · ${comments.length}',
                   ),
                   selected: settings.visible,
-                  onSelected: active ? settings.setVisible : null,
+                  onSelected: active && !settings.following
+                      ? settings.setVisible
+                      : null,
                 ),
               ),
+              if (_currentManual case final episode?)
+                Text(
+                  '已选 ${episode.platform.label} · ${episode.label}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
               TextButton(
                 onPressed: active ? () => _danmakuPanel(context) : null,
                 child: const Text('弹幕设置'),

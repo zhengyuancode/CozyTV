@@ -2,6 +2,17 @@ import 'package:cozytv/engine/title_match.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test('search may suggest a single edit without changing exact identity', () {
+    for (final typo in ['两京十伍日', '两京十五', '两京十十五日', '两京五十日']) {
+      expect(cozySimilarTitle(typo, '两京十五日 [4K]'), isTrue, reason: typo);
+      expect(cozyTitleMatches(typo, '两京十五日'), isFalse);
+    }
+    expect(cozySimilarTitle('可能的爱', '不可能的爱'), isFalse);
+    expect(cozySimilarTitle('电影名2', '电影名3'), isFalse);
+    expect(cozySimilarTitle('电影名第一季', '电影名第二季'), isFalse);
+    expect(cozySimilarTitle('爱你', '爱我'), isFalse);
+    expect(cozySimilarTitle('两京十五日', '两京十五日'), isFalse);
+  });
   test('whole title matching keeps negation, extra words, sequels and year distinct', () {
     for (final title in [
       '不可能的爱',

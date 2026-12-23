@@ -4,6 +4,7 @@ import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 
+import 'danmaku_style.dart';
 import 'room_link.dart';
 import 'room_source.dart';
 
@@ -49,9 +50,11 @@ class RoomFrame {
     this.sync = 0,
     this.target,
     this.offsetMs,
+    this.style,
   });
   final RoomTarget? target;
   final int? offsetMs;
+  final DanmakuStyle? style;
   final String title;
   final int? episode, season;
   // A new prepare round is issued only for a new playback target.
@@ -79,11 +82,16 @@ class RoomFrame {
     'wait': buffering,
     if (target case final key?) 'match': [key.source, key.video, key.episode],
     if (offsetMs != null) 'offset': offsetMs,
+    if (style != null) 'style': style!.packet,
   };
 
   static RoomFrame? parse(RoomPacket p) {
     bool valid(Object? v, int low, int high) =>
         v is int && v >= low && v <= high;
+    final style = DanmakuStylePacket.parse(p['style']);
+    if (p['style'] != null && (style == null || p['offset'] == null)) {
+      return null;
+    }
     final match = p['match'];
     RoomTarget? target;
     if (match != null) {
@@ -120,6 +128,7 @@ class RoomFrame {
       title: p['t'],
       target: target,
       offsetMs: p['offset'],
+      style: style,
       episode: p['e'],
       season: p['s'],
       revision: p['v'],

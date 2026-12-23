@@ -1,13 +1,15 @@
 part of 'danmaku.dart';
 
 enum DanmakuPlatform {
-  bili('哔哩哔哩'),
-  qq('腾讯视频'),
-  iqiyi('爱奇艺'),
-  youku('优酷'),
-  mango('芒果TV');
+  bili('哔哩哔哩', 1),
+  qq('腾讯视频', 2),
+  iqiyi('爱奇艺', 4),
+  youku('优酷', 8),
+  mango('芒果TV', 16);
 
-  const DanmakuPlatform(this.label);
+  const DanmakuPlatform(this.label, this.roomBit);
+  // Stable wire values, independent of display order.
+  final int roomBit;
   final String label;
   static DanmakuPlatform forShow(String id) =>
       values.firstWhere((p) => id.startsWith('${p.name}:'), orElse: () => bili);
@@ -304,11 +306,12 @@ class _Platforms {
             for (final ep in fallback) ep.title: ep,
           };
           final re = RegExp(
-            r'"stage":(\d+),.{0,300}?"videoType":"正片","action":\{"type":"JUMP_TO_VIDEO","value":"([\w=-]+)"',
+            r'"stage":(\d+),(?:(?!"stage":).){0,300}?"videoType":"正片","action":\{"type":"JUMP_TO_VIDEO","value":"([\w=-]+)"',
           );
           for (final m in re.allMatches(page)) {
             if (_validVid(m[2])) {
-              rows[m[1]!] = DanmakuEpisode.platform(
+              // Never pair the stage of a trailer with the next video's ID.
+              rows[m[1]!] ??= DanmakuEpisode.platform(
                 DanmakuPlatform.youku,
                 m[2]!,
                 m[1]!,

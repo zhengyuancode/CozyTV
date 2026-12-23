@@ -425,6 +425,51 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('typed typo offers a one-tap full title search', (tester) async {
+    SharedPreferences.setMockInitialValues({
+      'cozytv.sources': jsonEncode([
+        {'key': 'a', 'name': 'A', 'type': 1, 'api': 'https://a.test/api'},
+      ]),
+    });
+    final queries = <String?>[];
+    final engine = CozyHttpEngine(
+      client: MockClient((request) async {
+        final term = request.url.queryParameters['wd'];
+        queries.add(term);
+        return http.Response.bytes(
+          utf8.encode(
+            jsonEncode({
+              'list': [
+                if (term == '两京' || term == '两京十五日')
+                  {'vod_id': '1', 'vod_name': '两京十五日'},
+              ],
+            }),
+          ),
+          200,
+        );
+      }),
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: CozyHome(
+          cloudCatalog: testCatalog(),
+          engine: engine,
+          recommendations: TestRecommendations(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), '两京十伍日');
+    await tester.testTextInput.receiveAction(TextInputAction.search);
+    await tester.pumpAndSettle();
+    expect(find.text('相近片名，点击重新搜索'), findsOneWidget);
+    await tester.tap(find.widgetWithText(ActionChip, '两京十五日'));
+    await tester.pumpAndSettle();
+    expect(queries, ['两京十伍日', '两京', '两京十五日']);
+    expect(find.text('相近片名，点击重新搜索'), findsNothing);
+    expect(movieTitle('两京十五日'), findsOneWidget);
+  });
+
   testWidgets(
     'whole title results are visible by default; other returns require selection',
     (tester) async {

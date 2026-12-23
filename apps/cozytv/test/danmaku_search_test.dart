@@ -59,6 +59,7 @@ void main() {
                   {'cid': 88, 'title': '正片'}
                 else ...[
                   {'cid': 100, 'title': '1', 'long_title': '出发'},
+                  {'cid': 103, 'title': '2', 'long_title': '再会'},
                   {'cid': 101, 'title': '10', 'long_title': '还乡'},
                   {'cid': 102, 'title': '番外', 'long_title': '故人归'},
                   {'cid': 'bad', 'title': '坏数据'},
@@ -103,7 +104,7 @@ void main() {
     expect(shows.map((s) => s.title), ['剧名 第一季', '剧名 第二季']);
     expect(shows.first.description, '2000 · 12 集');
     final items = await client.episodes(shows.last.id);
-    expect(items, hasLength(3));
+    expect(items, hasLength(4));
     for (final input in ['第１集', '01', 'EP01', '第一话', '出发']) {
       expect(
         items.where((e) => e.matches(input)).single.cid,
@@ -112,7 +113,7 @@ void main() {
       );
     }
     expect(items.where((e) => e.matches('故人')).single.cid, '102');
-    expect(items.where((e) => e.matches('')), hasLength(3));
+    expect(items.where((e) => e.matches('')), hasLength(4));
     expect(requests, hasLength(3));
     expect(requests.last.queryParameters, {'season_id': '42'});
     await expectLater(client.searchShows('异常'), throwsStateError);
@@ -173,6 +174,54 @@ void main() {
       dm.reset('其他', '第02集');
       await dm.load();
       expect(dm.comments, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'adjacent choices keep the tapped ID and label through loading and reopening',
+    (tester) async {
+      final dm = await mount(tester);
+      Future<void> open() async {
+        await tap(tester, '自定义搜索');
+        await tester.enterText(find.byType(TextField).first, '剧名');
+        if (find.text('集数或集名').evaluate().isNotEmpty) {
+          await tap(tester, '按集数或集名筛选');
+        }
+        await tap(tester, '搜索弹幕');
+        await tap(tester, '剧名 第一季');
+      }
+
+      await open();
+      await tap(tester, '第1集 · 出发');
+      expect(dm.comments.single.text, '/100.xml');
+      await open();
+      final row = find.widgetWithText(ListTile, '第2集 · 再会');
+      await tester.ensureVisible(row);
+      await tester.pumpAndSettle();
+      final previous = pending = Completer<http.Response>();
+      await tester.tap(find.text('第1集 · 出发'));
+      await tester.pump();
+      expect(requests.last.path, '/100.xml');
+      pending = Completer<http.Response>();
+      await tester.tap(row);
+      await tester.pump();
+      expect(tester.widget<ListTile>(row).selected, isTrue);
+      expect(requests.last.path, '/103.xml');
+      previous.complete(http.Response('<i><d p="2">stale</d></i>', 200));
+      await tester.pump();
+      expect(tester.widget<ListTile>(row).selected, isTrue);
+      pending!.complete(http.Response('<i><d p="2">second</d></i>', 200));
+      await tester.pumpAndSettle();
+      expect(dm.comments.single.text, 'second');
+      expect(find.text('已选 哔哩哔哩 · 第2集 · 再会'), findsOneWidget);
+      await open();
+      expect(tester.widget<ListTile>(row).selected, isTrue);
+      expect(
+        tester
+            .widget<ListTile>(find.widgetWithText(ListTile, '第1集 · 出发'))
+            .selected,
+        isFalse,
+      );
     },
   );
 

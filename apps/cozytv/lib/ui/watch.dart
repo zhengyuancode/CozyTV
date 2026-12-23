@@ -190,7 +190,14 @@ class _CozyWatchState extends State<CozyWatch> {
         ),
       );
 
+  bool get _sourceLocked =>
+      _room?.sourceLocked == true ||
+      (watchRoom.connected &&
+          !watchRoom.host &&
+          widget.roomStart?.generation == watchRoom.generation);
+
   Iterable<CozyEpisode> get _alternates sync* {
+    if (_sourceLocked) return;
     final current = _currentEpisode;
     if (current == null || widget.resolvePreview != null) return;
     final lines = _detail?.lines ?? const <CozyLine>[];
@@ -815,6 +822,10 @@ class _CozyWatchState extends State<CozyWatch> {
     bool Function()? roomValid,
   }) async {
     if (_opening) return;
+    // Guard stale menus and automatic fallbacks as well as direct taps.
+    if (_sourceLocked && roomValid == null && episode != _currentEpisode) {
+      return;
+    }
     if (_transferring) {
       if (episode != _currentEpisode) {
         setState(() => _queuedEpisode = episode);
@@ -941,7 +952,8 @@ class _CozyWatchState extends State<CozyWatch> {
       final playback = original.rendition(_rendition);
       final shareable =
           eligible && allowsRoomMedia(original) && allowsRoomMedia(playback);
-      if (roomValid != null && (!shareable || !roomValid())) {
+      if ((_sourceLocked && !shareable) ||
+          (roomValid != null && (!shareable || !roomValid()))) {
         throw const FormatException(roomMismatch);
       }
       if (!shareable) _disableRoom();
@@ -990,7 +1002,8 @@ class _CozyWatchState extends State<CozyWatch> {
         return;
       }
       final enableRoom = shareable && allowsRoomMedia(prepared.media);
-      if (roomValid != null && (!enableRoom || !roomValid())) {
+      if ((_sourceLocked && !enableRoom) ||
+          (roomValid != null && (!enableRoom || !roomValid()))) {
         await prepared.close();
         throw const FormatException(roomMismatch);
       }
@@ -1124,7 +1137,7 @@ class _CozyWatchState extends State<CozyWatch> {
         setState(
           () => _error =
               e is TimeoutException || cozyNetworkReadFailure(e.toString())
-              ? '网络读取超时，请重试或切换线路'
+              ? (_sourceLocked ? '网络读取超时，请重试或请房主换线' : '网络读取超时，请重试或切换线路')
               : e is FormatException
               ? '无法播放：${e.message}'
               : '无法播放：$e',
@@ -1181,7 +1194,11 @@ class _CozyWatchState extends State<CozyWatch> {
       title: Text(widget.video.title),
       actions: [
         if (_room case final room?) RoomButton(playback: room),
-        if (widget.sourceAction case final action?) action,
+        if (widget.sourceAction case final action?)
+          ListenableBuilder(
+            listenable: watchRoom,
+            builder: (_, _) => _sourceLocked ? const SizedBox.shrink() : action,
+          ),
       ],
     ),
     body: _loading
@@ -1223,6 +1240,8 @@ class _CozyWatchState extends State<CozyWatch> {
                                       ? '正在准备完整视频…'
                                       : _opening
                                       ? _status
+                                      : _sourceLocked
+                                      ? '当前资源无法播放，请重试或请房主换线'
                                       : '当前资源无法播放，请重试或换源搜索',
                                 ),
                               ],
@@ -1446,7 +1465,8 @@ class _CozyWatchState extends State<CozyWatch> {
                               ),
                             ),
                           ),
-                        if (_lastKind == CozyPlaybackKind.temporaryFile &&
+                        if (!_sourceLocked &&
+                            _lastKind == CozyPlaybackKind.temporaryFile &&
                             widget.onChangeSource != null)
                           TextButton(
                             onPressed: widget.onChangeSource,
@@ -1485,7 +1505,7 @@ class _CozyWatchState extends State<CozyWatch> {
                                 if (issue != null) issue,
                               ].join(' · '),
                             ),
-                            if (widget.onChangeSource != null)
+                            if (!_sourceLocked && widget.onChangeSource != null)
                               TextButton(
                                 onPressed: widget.onChangeSource,
                                 child: const Text('返回换线'),
@@ -1564,22 +1584,24 @@ class _CozyWatchState extends State<CozyWatch> {
                                   ),
                             child: const Text('从头播放'),
                           ),
-                        TextButton(
-                          onPressed: _opening
-                              ? null
-                              : widget.onChangeSource ??
-                                    () => Navigator.pop(context, true),
-                          child: Text(
-                            widget.onChangeSource == null ? '换源搜索' : '返回换线',
+                        if (!_sourceLocked)
+                          TextButton(
+                            onPressed: _opening
+                                ? null
+                                : widget.onChangeSource ??
+                                      () => Navigator.pop(context, true),
+                            child: Text(
+                              widget.onChangeSource == null ? '换源搜索' : '返回换线',
+                            ),
                           ),
-                        ),
                       ],
                     ),
                   if (_detail == null)
                     Wrap(
                       children: [
                         TextButton(onPressed: _load, child: const Text('重试详情')),
-                        if (widget.onChangeSource case final changeSource?)
+                        if (widget.onChangeSource case final changeSource?
+                            when !_sourceLocked)
                           TextButton(
                             onPressed: changeSource,
                             child: const Text('返回并换源'),
@@ -1596,28 +1618,31 @@ class _CozyWatchState extends State<CozyWatch> {
                       ),
                     ),
                     if (_detail!.lines.isEmpty) const Text('此影片没有可用线路。请切换内容源。'),
-                    for (final line in _detail!.lines) ...[
-                      Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 12),
-                        child: Text(
-                          line.name,
-                          style: Theme.of(context).textTheme.titleMedium,
+                    if (_sourceLocked)
+                      const Text('选集与线路由房主控制')
+                    else
+                      for (final line in _detail!.lines) ...[
+                        Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 12),
+                          child: Text(
+                            line.name,
+                            style: Theme.of(context).textTheme.titleMedium,
+                          ),
                         ),
-                      ),
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 8,
-                        children: line.episodes
-                            .map(
-                              (e) => ChoiceChip(
-                                label: Text(e.name),
-                                selected: _episode == e.url.toString(),
-                                onSelected: _opening ? null : (_) => _play(e),
-                              ),
-                            )
-                            .toList(),
-                      ),
-                    ],
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: line.episodes
+                              .map(
+                                (e) => ChoiceChip(
+                                  label: Text(e.name),
+                                  selected: _episode == e.url.toString(),
+                                  onSelected: _opening ? null : (_) => _play(e),
+                                ),
+                              )
+                              .toList(),
+                        ),
+                      ],
                   ],
                 ],
               );

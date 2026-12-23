@@ -461,7 +461,15 @@ void main() {
       position: const Duration(minutes: 8),
       playing: true,
     );
-    final a = CozyDanmakuSettings()..setOffset(1750, save: false);
+    final a = CozyDanmakuSettings()
+      ..localPlatforms = 5
+      ..setOffset(1750, save: false)
+      ..setVisible(false)
+      ..setAutomatic(false)
+      ..setOption(DanmakuOption.fontSize, 26)
+      ..setOption(DanmakuOption.opacity, 35)
+      ..setOption(DanmakuOption.density, 50)
+      ..setOption(DanmakuOption.area, 80);
     final b = CozyDanmakuSettings()..setOffset(-500, save: false);
     addTearDown(a.dispose);
     addTearDown(b.dispose);
@@ -526,14 +534,46 @@ void main() {
     expect(host.guestMismatch, isFalse);
     expect(other.state.position, main.state.position);
     expect(b.offsetMs, 1750);
+    expect(owner.sourceLocked, isFalse);
+    expect(viewer.sourceLocked, isTrue);
+    expect(b.style, a.style);
+    final packet = guest.remote!.packet;
+    for (final value in [-1, 101, '60', true]) {
+      expect(
+        RoomFrame.parse({
+          ...packet,
+          'style': {...a.style.packet, 'area': value},
+        }),
+        isNull,
+      );
+    }
+    expect(RoomFrame.parse({...packet}..remove('style'))!.style, isNull);
+    b
+      ..setVisible(true)
+      ..setOption(DanmakuOption.fontSize, 36)
+      ..setOffset(1000);
+    expect(b.style, a.style);
+    expect(b.offsetMs, 1750);
+    a
+      ..setVisible(true)
+      ..setOption(DanmakuOption.fontSize, 22);
+    await until(() => b.style == a.style);
     a.setOffset(-2500, save: false);
     await until(() => b.offsetMs == -2500);
     ep = 2;
     main.state = main.state.copyWith(position: const Duration(seconds: 10));
     await until(() => local == 2 && other.state.position.inSeconds == 10);
     expect(viewer.following, isTrue);
+    viewer.unfollow();
+    expect(viewer.sourceLocked, isTrue);
+    expect(b.offsetMs, -500);
+    viewer.follow();
+    expect(b.style, a.style);
     guest.end();
     expect(b.offsetMs, -500);
+    expect(b.automatic, isTrue);
+    expect(b[DanmakuOption.fontSize], 18);
+    expect(viewer.sourceLocked, isFalse);
     expect(viewer.inRoom, isFalse);
   });
 

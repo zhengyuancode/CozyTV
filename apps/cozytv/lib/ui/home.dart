@@ -250,14 +250,17 @@ class _CozyHomeState extends State<CozyHome> {
       await _restoreSources();
       if (!mounted) return;
       if (_searchRun != null) {
-        _startSearch(_searchRun!.query);
+        _startSearch(
+          _searchRun!.query,
+          suggestSimilar: _searchRun!.suggestSimilar,
+        );
       }
     } finally {
       _managing = false;
     }
   }
 
-  Future<void> _submitSearch() async {
+  Future<void> _submitSearch({bool suggestSimilar = true}) async {
     _searchFocus.unfocus();
     await _sourcesReady;
     await _historyReady;
@@ -276,7 +279,7 @@ class _CozyHomeState extends State<CozyHome> {
         ),
       ].take(50).toList(),
     );
-    _startSearch(query);
+    _startSearch(query, suggestSimilar: suggestSimilar);
   }
 
   void _saveHistory(List<String> entries) {
@@ -344,13 +347,14 @@ class _CozyHomeState extends State<CozyHome> {
     await _submitSearch();
   }
 
-  void _startSearch(String query) {
+  void _startSearch(String query, {required bool suggestSimilar}) {
     if (_catalog.due) unawaited(_checkCatalogSilently());
     final request = ++_request;
     _searchRun?.cancel();
     final run = _globalSearch.create(
       query,
       _catalog.searchSources(_sources).toList(),
+      suggestSimilar: suggestSimilar,
       onChanged: () {
         if (mounted && request == _request) setState(() {});
       },
@@ -449,7 +453,7 @@ class _CozyHomeState extends State<CozyHome> {
     );
     if (mounted && searchAgain == true) {
       _search.text = hit.video.title;
-      await _submitSearch();
+      await _submitSearch(suggestSimilar: false);
     }
   }
 
@@ -644,7 +648,7 @@ class _CozyHomeState extends State<CozyHome> {
             headers: CozyDoubanRecommendations.posterHeaders,
             onTap: () {
               _search.text = movie.title;
-              _submitSearch();
+              _submitSearch(suggestSimilar: false);
             },
           );
         },
@@ -676,6 +680,26 @@ class _CozyHomeState extends State<CozyHome> {
             TextButton(onPressed: run.cancel, child: const Text('停止搜索')),
           if (!run.running && !run.cancelled && run.failures > 0)
             TextButton(onPressed: run.retryFailed, child: const Text('重试失败源')),
+          if (run.showingSimilar && !_showOtherResults)
+            Wrap(
+              spacing: 8,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                const Text('相近片名，点击重新搜索'),
+                for (final title
+                    in run.primaryHits
+                        .map((h) => h.video.title)
+                        .toSet()
+                        .take(4))
+                  ActionChip(
+                    label: Text(title, overflow: TextOverflow.ellipsis),
+                    onPressed: () {
+                      _search.text = title;
+                      _submitSearch(suggestSimilar: false);
+                    },
+                  ),
+              ],
+            ),
           if (run.otherHits.isNotEmpty)
             Wrap(
               spacing: 8,
@@ -683,7 +707,11 @@ class _CozyHomeState extends State<CozyHome> {
               children: [
                 ChoiceChip(
                   selected: !_showOtherResults,
-                  label: Text('片名匹配 (${run.matchedHits.length})'),
+                  label: Text(
+                    run.showingSimilar
+                        ? '相近片名 (${run.primaryHits.length})'
+                        : '片名匹配 (${run.matchedHits.length})',
+                  ),
                   onSelected: (_) => setState(() => _showOtherResults = false),
                 ),
                 ChoiceChip(
@@ -969,7 +997,7 @@ class _CozyHomeState extends State<CozyHome> {
   Widget _buildHome(BuildContext context, BoxConstraints viewport) {
     final run = _searchRun;
     final results =
-        (_showOtherResults ? run?.otherHits : run?.matchedHits) ??
+        (_showOtherResults ? run?.otherHits : run?.primaryHits) ??
         <CozySearchHit>[];
     final hits = results
         .where(

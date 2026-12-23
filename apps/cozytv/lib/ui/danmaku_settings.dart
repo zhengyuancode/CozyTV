@@ -5,26 +5,10 @@ import 'package:crypto/crypto.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../engine/danmaku_style.dart';
 import '../engine/danmaku_sync.dart';
 
-enum DanmakuOption {
-  density('密度', 10, 100, 10, 100, '%'),
-  fontSize('字号', 12, 36, 1, 18, ''),
-  opacity('不透明度', 10, 100, 5, 100, '%'),
-  area('显示区域', 20, 100, 5, 45, '%');
-
-  const DanmakuOption(
-    this.label,
-    this.min,
-    this.max,
-    this.step,
-    this.initial,
-    this.unit,
-  );
-  final String label;
-  final int min, max, step, initial;
-  final String unit;
-}
+export '../engine/danmaku_style.dart';
 
 class CozyDanmakuSettings extends ChangeNotifier {
   static const _name = 'cozytv.danmaku.';
@@ -39,20 +23,37 @@ class CozyDanmakuSettings extends ChangeNotifier {
   bool _disposed = false;
   CozyCalibration _calibration = (offsetMs: 0, reason: '');
 
-  int operator [](DanmakuOption option) => _values[option] ?? option.initial;
-  bool get visible => _visible;
-  bool get automatic => _auto;
+  DanmakuStyle? _roomStyle;
+  int localPlatforms = 0;
+  int get roomPlatforms => _roomStyle?.platforms ?? 0;
+  DanmakuStyle get style =>
+      _roomStyle ??
+      (
+        platforms: localPlatforms,
+        visible: visible,
+        automatic: automatic,
+        manual: manual,
+        density: this[DanmakuOption.density],
+        fontSize: this[DanmakuOption.fontSize],
+        opacity: this[DanmakuOption.opacity],
+        area: this[DanmakuOption.area],
+      );
+  int operator [](DanmakuOption option) =>
+      _roomStyle?[option] ?? _values[option] ?? option.initial;
+  bool get visible => _roomStyle?.visible ?? _visible;
+  bool get automatic => _roomStyle?.automatic ?? _auto;
   int? _roomOffset;
   bool get following => _roomOffset != null;
-  void followOffset(int? ms) {
-    if (_disposed || _roomOffset == ms) return;
+  void followOffset(int? ms, {DanmakuStyle? style}) {
+    if (_disposed || (_roomOffset == ms && _roomStyle == style)) return;
+    _roomStyle = ms == null ? null : style;
     _roomOffset = ms;
     notifyListeners();
   }
 
   int get offsetMs =>
       _roomOffset ?? _manual ?? (_auto ? _calibration.offsetMs : 0);
-  bool get manual => _manual != null;
+  bool get manual => _roomStyle?.manual ?? (_manual != null);
   String get explanation => manual
       ? '已记住本集这条线路的调整'
       : _auto
@@ -108,18 +109,21 @@ class CozyDanmakuSettings extends ChangeNotifier {
   }
 
   void setVisible(bool value) {
+    if (following) return;
     _visible = value;
     unawaited(_save(_prefs?.setBool('${_name}visible', value)));
     notifyListeners();
   }
 
   void setAutomatic(bool value) {
+    if (following) return;
     _auto = value;
     unawaited(_save(_prefs?.setBool('${_name}auto', value)));
     notifyListeners();
   }
 
   void setOffset(int? value, {bool save = true}) {
+    if (following) return;
     _manual = value?.clamp(-180000, 180000);
     if (save && _key.isNotEmpty) {
       final history = _prefs?.getStringList(_history) ?? [];
@@ -135,6 +139,7 @@ class CozyDanmakuSettings extends ChangeNotifier {
   }
 
   void setOption(DanmakuOption option, int value, {bool save = true}) {
+    if (following) return;
     _values[option] = value.clamp(option.min, option.max);
     if (save) {
       unawaited(_save(_prefs?.setInt('$_name${option.name}', this[option])));
@@ -172,10 +177,16 @@ class DanmakuSettingsPanel extends StatelessWidget {
             title: const Text('显示弹幕'),
             subtitle: const Text('滚动跟随视频进度，暂停和倍速同步生效'),
             value: settings.visible,
-            onChanged: settings.setVisible,
+            onChanged: settings.following ? null : settings.setVisible,
           ),
           if (settings.following)
-            const Text('弹幕时间跟随房主')
+            Text(
+              '${settings._roomStyle == null ? "弹幕时间" : "弹幕设置"}跟随房主 · ${settings.manual
+                  ? "手动"
+                  : settings.automatic
+                  ? "自动校准"
+                  : "原始时间"} · ${ms < 0 ? "提前" : "延后"} $seconds 秒',
+            )
           else
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
@@ -241,19 +252,23 @@ class DanmakuSettingsPanel extends StatelessWidget {
               max: option.max.toDouble(),
               divisions: (option.max - option.min) ~/ option.step,
               value: settings[option].toDouble(),
-              onChanged: (v) =>
-                  settings.setOption(option, v.round(), save: false),
-              onChangeEnd: (v) => settings.setOption(option, v.round()),
+              onChanged: settings.following
+                  ? null
+                  : (v) => settings.setOption(option, v.round(), save: false),
+              onChangeEnd: settings.following
+                  ? null
+                  : (v) => settings.setOption(option, v.round()),
             ),
           ],
-          TextButton(
-            onPressed: () {
-              for (final o in DanmakuOption.values) {
-                settings.setOption(o, o.initial);
-              }
-            },
-            child: const Text('恢复默认样式'),
-          ),
+          if (!settings.following)
+            TextButton(
+              onPressed: () {
+                for (final o in DanmakuOption.values) {
+                  settings.setOption(o, o.initial);
+                }
+              },
+              child: const Text('恢复默认样式'),
+            ),
           if (settings.saveFailed) const Text('设置仅本次生效，未能保存到设备'),
         ],
       );

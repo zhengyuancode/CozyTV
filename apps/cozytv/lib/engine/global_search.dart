@@ -87,6 +87,7 @@ class CozyGlobalSearch {
     String query,
     List<CozySource> sources, {
     void Function()? onChanged,
+    bool suggestSimilar = false,
   }) {
     final unique = <String, CozySource>{};
     for (final source in sources) {
@@ -97,42 +98,63 @@ class CozyGlobalSearch {
       query.trim(),
       unique.values.toList(),
       onChanged,
+      suggestSimilar,
     );
   }
 
-  Future<void> _schedule(CozySearchRun run, CozySearchSource state) {
+  Future<void> _schedule(
+    CozySearchRun run,
+    CozySearchSource state, {
+    String? fragment,
+  }) {
     final script = state.source.isScript && !state.source.isNetease;
     final previous = script ? _scripts : _acquire();
     final next = previous.then((_) async {
       if (run.cancelled) return;
+      if (fragment != null) {
+        if (run._matched.isNotEmpty || run._similar.isNotEmpty) return;
+        run.batchTotal++;
+      } else {
+        state.error = null;
+      }
       state.loading = true;
-      state.error = null;
       run._notify();
       try {
         final source = state.source;
-        final number = state.page + 1;
+        final number = fragment == null ? state.page + 1 : 1;
+        final query = fragment ?? run.query;
         final request =
-            browse?.call(source, run.query, number) ??
-            engine.browse(source, query: run.query, page: number);
+            browse?.call(source, query, number) ??
+            engine.browse(source, query: query, page: number);
         final page = await request.timeout(script ? scriptTimeout : timeout);
         if (run.cancelled) return;
-        state.page = page.page;
-        state.pages = page.pages;
+        if (fragment == null) {
+          state.page = page.page;
+          state.pages = page.pages;
+        }
         for (final video in page.videos) {
+          final exact = cozyTitleMatches(run.query, video.title);
+          final similar =
+              run.suggestSimilar &&
+              !exact &&
+              cozySimilarTitle(run.query, video.title);
+          if (fragment != null && !exact && !similar) continue;
           final key =
               '${cozySourceIdentity(state.source)}:${video.id.isEmpty ? '${video.title}:${video.poster}' : video.id}';
           if (run._seen.add(key)) {
             final hit = CozySearchHit(state.source, video);
             run._hits.add(hit);
-            (cozyTitleMatches(run.query, video.title)
+            (exact
                     ? run._matched
+                    : similar
+                    ? run._similar
                     : run._other)
                 .add(hit);
             state.count++;
           }
         }
       } catch (error) {
-        if (!run.cancelled) state.error = '$error';
+        if (!run.cancelled && fragment == null) state.error = '$error';
       } finally {
         state.loading = false;
         if (!run.cancelled) {
@@ -156,6 +178,7 @@ class CozySearchRun {
     this.query,
     List<CozySource> sources,
     this._onChanged,
+    this.suggestSimilar,
   ) : sources = sources
           .where((s) => s.supported)
           .map(CozySearchSource.new)
@@ -164,16 +187,23 @@ class CozySearchRun {
 
   final CozyGlobalSearch _owner;
   final String query;
+  final bool suggestSimilar;
   final List<CozySearchSource> sources;
   final int skipped;
   final void Function()? _onChanged;
   final _hits = <CozySearchHit>[];
   final _matched = <CozySearchHit>[];
   final _other = <CozySearchHit>[];
+  final _similar = <CozySearchHit>[];
+  int _probedSources = 0;
   final _seen = <String>{};
   List<CozySearchHit> get hits => List.unmodifiable(_hits);
   List<CozySearchHit> get matchedHits => List.unmodifiable(_matched);
-  List<CozySearchHit> get otherHits => List.unmodifiable(_other);
+  bool get showingSimilar => _matched.isEmpty && _similar.isNotEmpty;
+  List<CozySearchHit> get primaryHits =>
+      showingSimilar ? List.unmodifiable(_similar) : matchedHits;
+  List<CozySearchHit> get otherHits =>
+      List.unmodifiable([if (!showingSimilar) ..._similar, ..._other]);
   bool running = false;
   bool cancelled = false;
   int completed = 0;
@@ -239,6 +269,24 @@ class CozySearchRun {
               !_matched.any((hit) => identical(hit.source, state.source))) {
             batchTotal++;
             await _owner._schedule(this, state);
+          }
+          // Probe only the first three responsive HTTP sources, behind
+          // normal queries in the same queue. Never change their page cursor.
+          if (first &&
+              suggestSimilar &&
+              !cancelled &&
+              !state.source.isScript &&
+              state.error == null &&
+              _probedSources < 3 &&
+              _matched.isEmpty &&
+              _similar.isEmpty) {
+            _probedSources++;
+            for (final fragment in cozySearchFragments(query)) {
+              if (cancelled || _matched.isNotEmpty || _similar.isNotEmpty) {
+                break;
+              }
+              await _owner._schedule(this, state, fragment: fragment);
+            }
           }
         }),
       );
