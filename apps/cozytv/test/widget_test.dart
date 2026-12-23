@@ -13,8 +13,8 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:cozytv/ui/home.dart';
+import 'package:cozytv/ui/cloud_catalog_page.dart';
 import 'package:cozytv/ui/source_manager.dart';
-import 'package:cozytv/ui/repository_settings.dart';
 import 'package:cozytv/ui/network_image.dart';
 import 'package:cozytv/engine/douban_recommendations.dart';
 
@@ -111,6 +111,176 @@ CozyCloudCatalog testCatalog() {
 }
 
 void main() {
+  testWidgets(
+    'catalog offers all providers before duplicate mirrors without opening accounts',
+    (tester) async {
+      final catalog = CozyCloudCatalog(
+        client: MockClient((r) async {
+          expect(r.headers['cookie'], isNull);
+          return http.Response(
+            r.url.path.contains('detail')
+                ? '<a href="https://pan.quark.cn/s/first"></a><a href="https://pan.quark.cn/s/next"></a>'
+                      '<a href="https://pan.baidu.com/s/1abc"></a><a href="https://drive.uc.cn/s/def"></a>'
+                      '<a href="https://www.alipan.com/s/ali"></a>'
+                : '<a href="/index.php/voddetail/1.html" title="Film">Film</a>',
+            200,
+          );
+        }),
+      );
+      addTearDown(catalog.close);
+      final page = await catalog.browse(
+        CozyCloudCatalog.sources.first,
+        'Film',
+        1,
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: CozyCatalogTitle(
+            catalog: catalog,
+            video: page.videos.single,
+            drive: testDrive(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('夸克网盘 · 线路 1'), findsOneWidget);
+      expect(find.text('百度网盘 · 线路 2'), findsOneWidget);
+      expect(find.text('UC 网盘 · 线路 3'), findsOneWidget);
+      expect(find.text('阿里云盘 · 线路 4'), findsOneWidget);
+      expect(find.text('夸克网盘 · 线路 5'), findsOneWidget);
+      expect(find.text('在应用内打开网盘官网'), findsNothing);
+      expect(find.text('分享预览 · 登录后可尝试转存'), findsOneWidget);
+      expect(find.text('浏览目录 · 登录后可尝试转存'), findsOneWidget);
+      expect(find.text('CozyTV 播放'), findsNWidgets(3));
+    },
+  );
+
+  testWidgets(
+    'history and predictions coexist, debounce, ignore stale replies and submit once',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({
+        'cozytv.searchHistory': ['长安诺', '梦回长安'],
+      });
+      final pending = Completer<http.Response>();
+      final queries = <String>[];
+      final posters = CozyDoubanPosters(
+        client: MockClient((request) async {
+          final q = request.url.queryParameters['q']!;
+          queries.add(q);
+          if (q == '长') return pending.future;
+          return http.Response.bytes(
+            utf8.encode(
+              jsonEncode([
+                {'type': 'movie', 'title': '梦回长安'},
+                {'type': 'tv', 'title': '长安十二时辰'},
+                {'type': 'tv', 'title': '长安十二时辰'},
+                {'type': 'movie', 'title': '长安诺'},
+                {'type': 'celebrity', 'title': '长安演员'},
+              ]),
+            ),
+            200,
+          );
+        }),
+      );
+      addTearDown(posters.close);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: CozyHome(
+            cloudCatalog: testCatalog(),
+            recommendations: TestRecommendations(),
+            cloudPosters: posters,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final field = find.byType(TextField);
+      await tester.tap(field);
+      await tester.pumpAndSettle();
+      expect(find.text('猜你想搜'), findsOneWidget);
+      expect(find.widgetWithText(ListTile, '推荐影片 1'), findsOneWidget);
+      expect(queries, isEmpty);
+      await tester.enterText(field, '长');
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      await tester.enterText(field, '长安城');
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 70));
+      await tester.enterText(field, '长安');
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      await tester.pumpAndSettle();
+      expect(queries, ['长', '长安']);
+      expect(find.text('长安诺'), findsOneWidget);
+      expect(find.text('长安十二时辰'), findsOneWidget);
+      expect(find.text('长安演员'), findsNothing);
+      expect(
+        tester.getTopLeft(find.text('长安十二时辰')).dy,
+        lessThan(tester.getTopLeft(find.text('梦回长安')).dy),
+      );
+      pending.complete(
+        http.Response('[{"type":"movie","title":"Stale"}]', 200),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Stale'), findsNothing);
+      await tester.tap(find.text('长安十二时辰'));
+      await tester.pumpAndSettle();
+      expect(find.text('猜你想搜'), findsNothing);
+      expect(find.text('全源搜索'), findsOneWidget);
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getStringList('cozytv.searchHistory'), [
+        '长安十二时辰',
+        '长安诺',
+        '梦回长安',
+      ]);
+    },
+  );
+
+  testWidgets(
+    'offline suggestions and privacy switch keep partial input local',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final queries = <String>[];
+      final posters = CozyDoubanPosters(
+        client: MockClient((r) async {
+          queries.add(r.url.queryParameters['q']!);
+          return http.Response('unavailable', 503);
+        }),
+      );
+      addTearDown(posters.close);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: CozyHome(
+            cloudCatalog: testCatalog(),
+            recommendations: TestRecommendations(),
+            cloudPosters: posters,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final field = find.byType(TextField);
+      await tester.enterText(field, '推荐');
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      await tester.pumpAndSettle();
+      expect(find.widgetWithText(ListTile, '推荐影片 1'), findsOneWidget);
+      await tester.tap(find.text('豆瓣联想已开'));
+      await tester.pumpAndSettle();
+      await tester.enterText(field, '推荐影片');
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(find.widgetWithText(ListTile, '推荐影片 1'), findsOneWidget);
+      expect(
+        (await SharedPreferences.getInstance()).getBool(
+          'cozytv.doubanSuggestions',
+        ),
+        isFalse,
+      );
+      await posters.suggest('https://example.test/private');
+      await posters.suggest('私密文件.mkv');
+      expect(queries, ['推荐']);
+    },
+  );
+
   testWidgets('iPhone search suggestions fit above the software keyboard', (
     tester,
   ) async {
@@ -307,6 +477,64 @@ void main() {
   );
 
   testWidgets(
+    'phone separates both kinds of broad hits across rotation without more requests',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(375, 667));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      SharedPreferences.setMockInitialValues({
+        'cozytv.sources': jsonEncode([
+          {
+            'key': 'a',
+            'name': 'Source A',
+            'type': 1,
+            'api': 'https://a.test/api',
+          },
+        ]),
+      });
+      var searches = 0;
+      final engine = CozyHttpEngine(
+        client: MockClient((request) async {
+          searches++;
+          return http.Response(
+            '{"list":[{"vod_id":"1","vod_name":"Film"},{"vod_id":"2","vod_name":"Film Extra"}]}',
+            200,
+          );
+        }),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: CozyHome(
+            cloudCatalog: movieCatalog('Film Archive'),
+            engine: engine,
+            recommendations: TestRecommendations(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), 'Film');
+      await tester.testTextInput.receiveAction(TextInputAction.search);
+      await tester.pumpAndSettle();
+      expect(find.text('网盘源 (0)'), findsOneWidget);
+      await tester.tap(find.text('其他返回 (2)'));
+      await tester.pumpAndSettle();
+      expect(movieTitle('Film Extra'), findsOneWidget);
+      expect(movieTitle('Film Archive'), findsNothing);
+      await tester.tap(find.text('网盘源 (1)'));
+      await tester.pumpAndSettle();
+      expect(movieTitle('Film Archive'), findsOneWidget);
+      expect(movieTitle('Film Extra'), findsNothing);
+      await tester.binding.setSurfaceSize(const Size(667, 320));
+      await tester.pumpAndSettle();
+      expect(movieTitle('Film Archive'), findsOneWidget);
+      await tester.tap(find.text('片名匹配 (1)'));
+      await tester.pumpAndSettle();
+      expect(movieTitle('Film'), findsOneWidget);
+      expect(searches, 1);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
     'recommendation Image uses image CDN headers, not Dart defaults',
     (tester) async {
       SharedPreferences.setMockInitialValues({});
@@ -415,7 +643,7 @@ void main() {
   );
 
   testWidgets(
-    'search automatically aggregates sources and keeps partial results visible',
+    'search splits regular and drive cards and preserves selection as hits arrive',
     (tester) async {
       await tester.binding.setSurfaceSize(const Size(800, 1150));
       addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -470,7 +698,15 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 100));
       expect(searched.toSet(), {'a.test', 'b.test'});
-      expect(movieTitle('Fast Movie'), findsNWidgets(2));
+      expect(movieTitle('Fast Movie'), findsOneWidget);
+      expect(find.text('普通源 (1)'), findsOneWidget);
+      expect(find.text('网盘源 (1)'), findsOneWidget);
+      expect(find.text('玩偶哥哥'), findsNothing);
+      await tester.tap(find.text('网盘源 (1)'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.text('玩偶哥哥'), findsOneWidget);
+      expect(find.text('Source A'), findsNothing);
       expect(find.text('停止搜索'), findsOneWidget);
       slow.complete(
         http.Response(
@@ -479,7 +715,12 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(movieTitle('Fast Movie'), findsNWidgets(2));
+      expect(find.text('玩偶哥哥'), findsOneWidget);
+      expect(find.text('Source B'), findsNothing);
+      await tester.tap(find.text('普通源 (2)'));
+      await tester.pumpAndSettle();
+      expect(searched, hasLength(2));
+      expect(movieTitle('Fast Movie'), findsOneWidget);
       expect(find.text('Fast Movie [HD]'), findsOneWidget);
       expect(find.text('Source B'), findsOneWidget);
       expect(find.text('停止搜索'), findsNothing);
@@ -504,6 +745,8 @@ void main() {
       await tester.pumpAndSettle();
       expect(movieTitle('Fast Movie [4K]'), findsNothing);
       expect(find.text('扫码登录阿里云盘'), findsNothing);
+      await tester.tap(find.text('网盘源 (1)'));
+      await tester.pumpAndSettle();
       final aliCard = find.ancestor(
         of: find.text('玩偶哥哥'),
         matching: find.byType(Card),
@@ -522,6 +765,12 @@ void main() {
         (await SharedPreferences.getInstance()).getString('cozytv.selected'),
         'a',
       );
+      expect(find.text('玩偶哥哥'), findsOneWidget);
+      await tester.enterText(find.byType(TextField), 'Fast Movie');
+      await tester.testTextInput.receiveAction(TextInputAction.search);
+      await tester.pumpAndSettle();
+      expect(find.text('Source A'), findsOneWidget);
+      expect(find.text('玩偶哥哥'), findsNothing);
       // Clearing the query returns to browsing without retaining global results.
       await tester.enterText(find.byType(TextField), '');
       await tester.testTextInput.receiveAction(TextInputAction.done);
@@ -571,6 +820,8 @@ void main() {
       await tester.testTextInput.receiveAction(TextInputAction.search);
       await tester.pumpAndSettle();
       expect(movieTitle('测试电影'), findsOneWidget);
+      expect(find.text('普通源 (0)'), findsOneWidget);
+      expect(find.text('网盘源 (1)'), findsOneWidget);
       expect(find.text('玩偶哥哥'), findsOneWidget);
       expect(find.text('阿里云盘'), findsNothing);
       expect(find.text('夸克网盘'), findsNothing);
@@ -584,7 +835,8 @@ void main() {
       await tester.tap(find.text('网盘账号'));
       await tester.pumpAndSettle();
       expect(find.text('夸克网盘'), findsOneWidget);
-      expect(find.text('百度网盘'), findsNothing);
+      expect(find.text('百度网盘'), findsOneWidget);
+      expect(find.text('UC 网盘'), findsOneWidget);
     },
   );
 
@@ -728,6 +980,7 @@ void main() {
     'GitHub discovery imports passing sources and preserves local source selection',
     (tester) async {
       SharedPreferences.setMockInitialValues({
+        'cozytv.repositories': [cozyDefaultRepository],
         'cozytv.sources': jsonEncode([
           {
             'key': 'local',
@@ -789,9 +1042,11 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('发现并导入可用源'));
       await tester.pumpAndSettle();
-      expect(find.text('GitHub 公开源配置'), findsOneWidget);
-      await tester.tap(find.text('开始发现'));
+      expect(find.text('GitHub 公开源配置'), findsNothing);
+      expect(find.text('仓库读取成功 5 / 5'), findsOneWidget);
+      await tester.tap(find.text('查看仓库明细'));
       await tester.pumpAndSettle();
+      expect(find.text('WDXwang/maccms-source-checker'), findsOneWidget);
       expect(find.text('公开源发现报告'), findsOneWidget);
       final prefs = await SharedPreferences.getInstance();
       final saved = jsonDecode(prefs.getString('cozytv.sources')!) as List;
@@ -805,9 +1060,7 @@ void main() {
         cozyRepositoryUri(cozyCatalogRepositories.last).toString(),
       ]);
       expect(prefs.getString('cozytv.selected'), 'local');
-      final settings = RepositorySettings.read(prefs);
-      expect(settings.confirmed, isTrue);
-      expect(settings.active.map((uri) => uri.toString()), [
+      expect(prefs.getStringList('cozytv.repositories'), [
         cozyCheckedRepository,
         cozyApiRepository,
         cozyDefaultRepository,
@@ -861,8 +1114,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('发现并导入可用源'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('开始发现'));
-      await tester.pumpAndSettle();
+      expect(find.text('仓库读取成功 0 / 5'), findsOneWidget);
       final prefs = await SharedPreferences.getInstance();
       expect(prefs.getString('cozytv.sources'), original);
       expect(prefs.getString('cozytv.selected'), 'local');
@@ -876,6 +1128,46 @@ void main() {
       expect(find.textContaining('429'), findsWidgets);
     },
   );
+  testWidgets(
+    'advanced settings keep custom feeds separate and allow restoring the defaults',
+    (tester) async {
+      const custom =
+          'https://raw.githubusercontent.com/example/repo/main/list.json';
+      SharedPreferences.setMockInitialValues({
+        'cozytv.repositories': [cozyDefaultRepository, custom],
+        'cozytv.repositoryV4': true,
+      });
+      await tester.pumpWidget(const MaterialApp(home: CozySourceManager()));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('5 个内置仓库和 1 个自定义仓库'), findsOneWidget);
+      await tester.tap(find.text('高级设置'));
+      await tester.pumpAndSettle();
+      final field = find.byType(TextField);
+      expect(tester.widget<TextField>(field).controller!.text, custom);
+      await tester.enterText(field, 'http://bad.example/invalid');
+      await tester.tap(find.text('保存配置'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('HTTPS 地址'), findsOneWidget);
+      await tester.enterText(field, '$custom\n$custom\n$cozyDefaultRepository');
+      await tester.tap(find.text('保存配置'));
+      await tester.pumpAndSettle();
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getStringList('cozytv.repositories'), [
+        ...cozyBuiltInRepositories,
+        custom,
+      ]);
+      await tester.tap(find.text('高级设置'));
+      await tester.pumpAndSettle();
+      await tester.enterText(field, '');
+      await tester.tap(find.text('保存配置'));
+      await tester.pumpAndSettle();
+      expect(
+        prefs.getStringList('cozytv.repositories'),
+        cozyBuiltInRepositories,
+      );
+    },
+  );
+
   testWidgets('cancelling repository discovery never commits partial results', (
     tester,
   ) async {
@@ -895,8 +1187,6 @@ void main() {
     );
     await tester.pumpAndSettle();
     await tester.tap(find.text('发现并导入可用源'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('开始发现'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
     await tester.tap(find.text('取消发现'));

@@ -121,7 +121,17 @@ Uri? sourceDanmaku(Map<String, dynamic> data) {
 // A play response may carry the comments themselves instead of a URL.
 String? sourceInlineDanmaku(Object? value) {
   if (value is Map) {
-    value = value['comments'] ?? value['data'] ?? value['danmaku'];
+    final rows = value['comments'] ?? value['data'] ?? value['danmaku'];
+    const keys = ['offsetMs', 'durationMs', 'introEndMs', 'outroStartMs'];
+    if (rows is List && rows.isNotEmpty && keys.any(value.containsKey)) {
+      value = jsonEncode({
+        'comments': rows.take(12000).toList(),
+        for (final key in keys)
+          if (value.containsKey(key)) key: value[key],
+      });
+    } else {
+      value = rows;
+    }
   }
   if (value is List &&
       value.isNotEmpty &&
@@ -155,7 +165,9 @@ class CozyEpisode {
 }
 
 class CozyLine {
-  const CozyLine(this.name, this.episodes);
+  const CozyLine(this.name, this.episodes, {this.folder});
+  final String? folder;
+  String get episodeContext => folder ?? name;
   final String name;
   final List<CozyEpisode> episodes;
 }
@@ -264,7 +276,7 @@ class CozyPage {
   final int pages;
 }
 
-enum CozyPlaybackKind { stream, sharePreview, originalFile, driveTranscode }
+enum CozyPlaybackKind { stream, sharePreview, originalFile, temporaryFile }
 
 class CozyPlayback {
   final Uri? danmaku;
@@ -275,30 +287,32 @@ class CozyPlayback {
     this.danmaku,
     this.inlineDanmaku,
     this.kind = CozyPlaybackKind.stream,
-    this.previewReason,
     this.renditions = const {},
+    this.sourceDuration,
+    this.previewDuration,
+    this.originalIssue,
+    this.originalIssueCode,
   });
+  final Duration? sourceDuration;
+  final Duration? previewDuration;
+  final String? originalIssue;
+  final int? originalIssueCode;
   final Map<String, Uri> renditions;
   CozyPlayback rendition(String? label) => CozyPlayback(
     renditions[label] ?? url,
     headers: headers,
-    kind:
-        (kind == CozyPlaybackKind.originalFile ||
-                kind == CozyPlaybackKind.driveTranscode) &&
-            renditions.containsKey(label)
-        ? label == '原画'
-              ? CozyPlaybackKind.originalFile
-              : CozyPlaybackKind.driveTranscode
-        : kind,
-    previewReason: previewReason,
+    kind: kind,
     danmaku: danmaku,
     inlineDanmaku: inlineDanmaku,
     renditions: renditions,
+    sourceDuration: sourceDuration,
+    previewDuration: renditions[label] == null || renditions[label] == url
+        ? previewDuration
+        : null,
+    originalIssue: originalIssue,
+    originalIssueCode: originalIssueCode,
   );
   final CozyPlaybackKind kind;
-  final String? previewReason;
-  String get previewLabel =>
-      previewReason == null ? '网盘分享预览' : '分享预览 · $previewReason';
   final Uri url;
   final Map<String, String> headers;
 }

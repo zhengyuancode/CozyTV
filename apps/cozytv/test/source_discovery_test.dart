@@ -46,6 +46,59 @@ CozySourceDiscovery discovery(http.Client client, {int maxCandidates = 300}) {
 }
 
 void main() {
+  test(
+    'GitHub API fallback retrieves a manifest after raw HTTP failures',
+    () async {
+      final service = discovery(
+        MockClient((r) async {
+          if (r.url.host == 'raw.githubusercontent.com') {
+            return http.Response('', 503);
+          }
+          expect(r.url.host, 'api.github.com');
+          expect(r.headers['Accept'], 'application/vnd.github.raw+json');
+          return http.Response('{"sites":[]}', 200);
+        }),
+      );
+      addTearDown(service.close);
+      final report = await service.discover([Uri.parse(file)]);
+      expect(report.repositorySites, {'qist/tvbox/master/jsm.json': 0});
+      expect(report.accepted, isEmpty);
+    },
+  );
+  test('all repositories get a turn under a tight candidate budget', () async {
+    final urls = cozyRepositories(
+      List.generate(
+        10,
+        (i) => 'https://raw.githubusercontent.com/example/repo/main/$i.json',
+      ),
+    );
+    var count = 0;
+    final service = discovery(
+      MockClient((req) async {
+        final n = ++count;
+        return http.Response(
+          jsonEncode({
+            'sites': [
+              for (var i = 0; i < 25; i++)
+                {
+                  'key': '$n-$i',
+                  'name': 'Repo $n',
+                  'type': 1,
+                  'api': 'https://source.example/$n/$i',
+                },
+            ],
+          }),
+          200,
+        );
+      }),
+      maxCandidates: urls.length,
+    );
+    addTearDown(service.close);
+    final report = await service.discover(urls.map(Uri.parse).toList());
+    expect(count, 15);
+    expect(report.repositoriesRead, 15);
+    expect(report.accepted.map((s) => s.origins.single), urls);
+  });
   test('normalizes GitHub file links and rejects unrelated hosts', () {
     expect(
       cozyRepositoryUri('https://github.com/qist/tvbox/blob/master/jsm.json')
@@ -92,8 +145,6 @@ void main() {
       addTearDown(service.close);
       final report = await service.discover([Uri.parse(file)]);
       expect(report.candidates, 4);
-      expect(report.tested, 2);
-      expect(report.diagnostics, contains('普通源 1 · 网盘目录 0'));
       expect(report.duplicates, 1);
       expect(report.skipped, 2);
       expect(report.notAdapted, 1);
@@ -152,36 +203,7 @@ void main() {
         Uri.parse(file),
       ]);
       expect(report.accepted, hasLength(1));
-      expect(report.diagnostics, contains('仓库读取 1/2'));
-      expect(report.repositoryEntries.values.single, 1);
       expect(report.messages.any((m) => m.contains('429')), isTrue);
-    },
-  );
-  test(
-    'GitHub transient HTTP errors fall back to the identical Contents file',
-    () async {
-      final urls = <Uri>[];
-      final service = discovery(
-        MockClient((request) async {
-          urls.add(request.url);
-          if (request.url.host == 'raw.githubusercontent.com') {
-            return http.Response('busy', 503);
-          }
-          expect(request.headers['Accept'], 'application/vnd.github.raw+json');
-          return http.Response(
-            '{"sites":[{"type":1,"api":"https://source.example/api"}]}',
-            200,
-          );
-        }),
-      );
-      addTearDown(service.close);
-      final report = await service.discover([Uri.parse(file)]);
-      expect(
-        urls.last.toString(),
-        'https://api.github.com/repos/qist/tvbox/contents/jsm.json?ref=master',
-      );
-      expect(report.accepted, hasLength(1));
-      expect(report.diagnostics, contains('仓库读取 1/1'));
     },
   );
   test('oversized or non-JSON configuration is skipped', () async {

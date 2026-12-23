@@ -22,4 +22,5 @@
 /apps/cozytv/**/xcuserdata/
 /apps/cozytv/.idea/
 /apps/cozytv/tool/script_host/node_modules/
+/apps/cozytv/CLOUD_CHECK_*.md
 .DS_Store

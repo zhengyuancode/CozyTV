@@ -9,6 +9,8 @@ for name in ('DebugProfile.entitlements', 'Release.entitlements'):
     with path.open('rb') as stream:
         value = plistlib.load(stream)
     value['com.apple.security.network.client'] = True
+    # Local range playback for provider-authorized temporary originals.
+    value['com.apple.security.network.server'] = True
     with path.open('wb') as stream:
         plistlib.dump(value, stream)
 

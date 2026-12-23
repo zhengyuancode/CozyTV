@@ -1,10 +1,9 @@
 import 'package:material_ui/material_ui.dart';
 
-import 'transfer_settings.dart';
-
 import '../engine/cloud_index.dart';
 import '../engine/quark_share.dart';
-import 'direct_watch.dart';
+import '../engine/models.dart';
+import 'watch.dart';
 
 class CozyQuarkSharePage extends StatefulWidget {
   const CozyQuarkSharePage({
@@ -22,7 +21,6 @@ class CozyQuarkSharePage extends StatefulWidget {
 }
 
 class _CozyQuarkSharePageState extends State<CozyQuarkSharePage> {
-  late final _transfers = playerTransfers(context);
   late final _client = CozyQuarkShare(widget.share, session: widget.session);
   final _path = <({String id, String name})>[];
   List<QuarkShareFile> _files = [];
@@ -105,25 +103,38 @@ class _CozyQuarkSharePageState extends State<CozyQuarkSharePage> {
   });
 
   Future<void> _play(QuarkShareFile video) async {
-    final playback = await _client.playback(video, transfers: _transfers);
-    if (!mounted) return;
+    final episode = CozyEpisode(
+      video.name,
+      Uri(scheme: 'cozycloud', host: 'episode', pathSegments: [video.id]),
+      playId: video.id,
+    );
+    final detail = CozyVideo(
+      id: video.id,
+      title: widget.title,
+      lines: [
+        CozyLine('夸克网盘', [episode], folder: _path.last.name),
+      ],
+    );
     await Navigator.of(context).push<void>(
       MaterialPageRoute(
-        builder: (_) => CozyDirectWatch(
-          title: video.name,
-          movieTitle: widget.title,
-          playback: playback,
-          refresh: () => _client.playback(video, transfers: _transfers),
-          preview: () => _client.preview(video),
+        builder: (route) => CozyWatch.resolved(
+          video: detail,
+          sourceId: 'quark',
+          readDetail: () async => detail,
+          resolvePlayback: (_) => _client.playback(video),
+          quark: (drive: _client, fileFor: (CozyEpisode _) => video),
+          resolvePreview: (_) => _client.preview(video),
+          resolveOriginal: (_) => _client.playback(video, originalOnly: true),
+          autoPlaySingle: true,
+          onChangeSource: () => Navigator.pop(route),
         ),
       ),
     );
-    await _transfers.release();
   }
 
   @override
   void dispose() {
-    _transfers.close().whenComplete(_client.close);
+    _client.close();
     super.dispose();
   }
 

@@ -30,6 +30,7 @@ void main() {
       expect(reads, [('root', ''), ('第一季', ''), ('第一季', 'page2')]);
       expect(detail.year, '2026');
       final line = detail.lines.single;
+      expect(line.episodeContext, contains('第一季'));
       expect(line.episodes.map((item) => item.name), ['第1集', '第2集', '第10集']);
       expect(episodes.fileFor(line.episodes.last), 'ref-第10集');
     },

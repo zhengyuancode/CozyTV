@@ -4,16 +4,16 @@ import 'dart:isolate';
 import 'dart:math';
 
 import 'package:crypto/crypto.dart';
-
 import 'package:html/parser.dart' show parseFragment;
-
 import 'package:http/http.dart' as http;
 import 'package:xml/xml.dart';
 
 import 'cloud_index.dart' show readCloudResponse;
+import 'episode_match.dart';
 import 'title_match.dart';
+import 'danmaku_sync.dart';
 
-part 'platform_danmaku.dart';
+part 'danmaku_platforms.dart';
 
 typedef CozyComment = ({int milliseconds, String text});
 
@@ -27,23 +27,30 @@ Uri? cozyDanmakuUri(String raw) {
       : null;
 }
 
-List<CozyComment> parseCozyDanmaku(String data) {
+int? _secondsToMilliseconds(String? raw) {
+  final seconds = double.tryParse(raw ?? '');
+  if (seconds == null || !seconds.isFinite || seconds < 0 || seconds > 86400) {
+    return null;
+  }
+  return (seconds * 1000).round();
+}
+
+List<CozyComment> parseCozyDanmaku(
+  String data, {
+  void Function(CozyTimeline)? onTimeline,
+}) {
   final clean = data.replaceFirst('\uFEFF', '').trimLeft();
   final comments = <CozyComment>[];
   void add(String time, Object? message) {
-    final seconds = double.tryParse(time);
+    final ms = _secondsToMilliseconds(time);
     final text = message is String
         ? message.replaceAll(RegExp(r'\s+'), ' ').trim()
         : '';
-    if (seconds == null ||
-        !seconds.isFinite ||
-        seconds < 0 ||
-        seconds > 86400 ||
-        text.isEmpty) {
+    if (ms == null || text.isEmpty) {
       return;
     }
     comments.add((
-      milliseconds: (seconds * 1000).round(),
+      milliseconds: ms,
       text: String.fromCharCodes(text.runes.take(96)),
     ));
   }
@@ -55,6 +62,7 @@ List<CozyComment> parseCozyDanmaku(String data) {
     }
   } else {
     final json = jsonDecode(clean);
+    if (json is Map) onTimeline?.call(CozyTimeline.fromMetadata(json));
     final rows = json is Map
         ? json['comments'] ?? json['danmaku'] ?? json['data']
         : json;
@@ -74,6 +82,61 @@ List<CozyComment> parseCozyDanmaku(String data) {
   return comments..sort((a, b) => a.milliseconds.compareTo(b.milliseconds));
 }
 
+typedef DanmakuShow = ({String id, String title, String description});
+
+class DanmakuEpisode {
+  DanmakuEpisode._(Map row)
+    : platform = DanmakuPlatform.bili,
+      album = '',
+      cid = '${row['cid']}',
+      title = '${row['title'] ?? ''}'.trim(),
+      subtitle = '${row['long_title'] ?? ''}'.trim(),
+      timeline = CozyTimeline.bilibili(row);
+
+  DanmakuEpisode.platform(
+    this.platform,
+    this.cid,
+    this.title, {
+    this.subtitle = '',
+    this.album = '',
+    int seconds = 0,
+  }) : timeline = CozyTimeline(durationMs: seconds > 0 ? seconds * 1000 : null);
+  final DanmakuPlatform platform;
+  final String album;
+  final String cid, title, subtitle;
+  final CozyTimeline timeline;
+
+  String get label {
+    final index = RegExp(r'^\d+$').hasMatch(title) ? '第$title集' : title;
+    final text = {index, subtitle}.where((s) => s.isNotEmpty).join(' · ');
+    return text.isEmpty ? '正片' : text;
+  }
+
+  // Manual selection can include specials and named episodes. Numeric
+  // requests must not turn "1" into a substring match for "10".
+  bool matches(String filter) {
+    final raw = cozyHalfWidth(filter).trim();
+    if (raw.isEmpty) return true;
+    final numberOnly = RegExp(
+      r'^(?:第|ep?|episode|#)?\s*[零〇一二两兩三四五六七八九十百千0-9]+\s*[集话話回期]?$',
+      caseSensitive: false,
+    ).hasMatch(raw);
+    if (numberOnly) {
+      final number =
+          CozyEpisodeMatch.parse(raw).number ??
+          int.tryParse(raw) ??
+          CozyEpisodeMatch.parse('第$raw集').number;
+      if (number == null) return raw == title;
+      return (CozyEpisodeMatch.parse(title).number ??
+              int.tryParse(title) ??
+              CozyEpisodeMatch.parse(subtitle).number) ==
+          number;
+    }
+    final text = cozyTitleKey(raw);
+    return text.isNotEmpty && cozyTitleKey(label).contains(text);
+  }
+}
+
 class CozyDanmakuClient {
   CozyDanmakuClient({http.Client? client}) : _client = client ?? http.Client();
   final http.Client _client;
@@ -90,71 +153,234 @@ class CozyDanmakuClient {
     return utf8.decode(response.$2);
   }
 
-  Future<List<CozyComment>> read(Uri uri) async {
+  Future<List<CozyComment>> read(
+    Uri uri, {
+    void Function(CozyTimeline)? onTimeline,
+  }) async {
     if (cozyDanmakuUri(uri.toString()) == null) {
       throw const FormatException('弹幕地址无效');
     }
-    return parseCozyDanmaku(await _read(uri));
+    return parseCozyDanmaku(await _read(uri), onTimeline: onTimeline);
   }
 
-  Future<OnlineComments?> match(
-    String title,
-    String episode, {
-    String year = '',
-    Duration position = Duration.zero,
-  }) async {
-    final term = title.trim();
-    if (!_publicTitle(term)) return null;
-    try {
-      final track = await _Platforms(_client)
-          .find(term, episode, year, position)
-          .timeout(const Duration(seconds: 14));
-      if (track != null) return track;
-    } catch (_) {
-      // Failure on one platform should never prevent Bilibili matching.
+  static bool validTitle(String input) {
+    final term = input.trim();
+    return term.isNotEmpty &&
+        term.length <= 100 &&
+        !term.contains(RegExp(r'[/\\?=&\x00-\x1f]'));
+  }
+
+  static final _id = RegExp(r'^[1-9][0-9]*$');
+
+  static String? _year(Map item) {
+    final seconds = int.tryParse('${item['pubtime']}');
+    if (seconds != null && seconds.abs() < 10000000000 && seconds != 0) {
+      if (seconds >= 1880 && seconds <= 2100) return '$seconds';
+      final date = DateTime.fromMillisecondsSinceEpoch(
+        seconds * 1000,
+        isUtc: true,
+      ).add(const Duration(hours: 8));
+      if (date.year >= 1880 && date.year <= 2100) return '${date.year}';
     }
-    final items = await online(
-      term,
-      episode,
-      year: year,
-    ).timeout(const Duration(seconds: 14));
-    return items.isEmpty ? null : OnlineComments.whole('哔哩哔哩', items);
+    return RegExp(r'^(?:18|19|20)\d{2}')
+        .stringMatch('${item['fix_pubtime_str'] ?? ''}');
   }
 
-  static bool _publicTitle(String term) =>
-      term.isNotEmpty &&
-      term.length <= 100 &&
-      term != '分享文件' &&
-      !term.contains(
-        RegExp(
-          r'[/\\?=&]|\.(mkv|mp4|avi|ts|mov|m4v|webm)$',
-          caseSensitive: false,
-        ),
+  // Reuse the last positive catalog response per category when correcting
+  // the same title after an automatic miss. Never cache a failed request.
+  final _recent =
+      <String, ({String term, DateTime until, List<DanmakuShow> shows})>{};
+  ({String id, DateTime until, List<Map> rows})? _season;
+  static const _reuse = Duration(minutes: 5);
+
+  Future<List<DanmakuShow>> _catalog(String term, String type) async {
+    final recent = _recent[type];
+    if (recent != null &&
+        recent.term == term &&
+        DateTime.now().isBefore(recent.until)) {
+      return recent.shows;
+    }
+    final search = jsonDecode(
+      await _read(
+        Uri.https('api.bilibili.com', '/x/web-interface/search/type', {
+          'search_type': type,
+          'keyword': term,
+        }),
+      ),
+    );
+    if (search is! Map || search['code'] != 0) {
+      throw StateError('在线弹幕暂时不可用');
+    }
+    final data = search['data'];
+    final rows = data is Map ? data['result'] : null;
+    if (rows is! List) return [];
+
+    return _parseShows(rows, term, type);
+  }
+
+  List<DanmakuShow> _parseShows(List rows, String term, String type) {
+    final shows = <DanmakuShow>[];
+    for (final item in rows.whereType<Map>()) {
+      final name = parseFragment(item['title']?.toString() ?? '').text ?? '';
+      final id = item['season_id']?.toString() ?? '';
+
+      if (!_id.hasMatch(id) || name.trim().isEmpty) continue;
+      final count = int.tryParse('${item['ep_size']}') ?? 0;
+      shows.add((
+        id: id,
+        title: name.trim(),
+        description: [
+          ?_year(item),
+          for (final key in ['season_type_name', 'areas'])
+            if (item[key] is String && item[key].trim().isNotEmpty)
+              '${item[key]}',
+          if (count > 1) '$count 集',
+        ].join(' · '),
+      ));
+    }
+    if (shows.isNotEmpty) {
+      _recent[type] = (
+        term: term,
+        until: DateTime.now().add(_reuse),
+        shows: shows,
       );
+    }
+    return shows;
+  }
+
+  // Explicit selection is allowed even when automatic title ranking would
+  // reject a near match. Neither the episode filter nor line is sent.
+  Future<List<DanmakuShow>> searchShows(String title) async {
+    if (!validTitle(title)) return [];
+    final lists = await Future.wait([
+      for (final type in ['media_ft', 'media_bangumi'])
+        _catalog(
+          title.trim(),
+          type,
+        ).then<List<DanmakuShow>?>((rows) => rows, onError: (_) => null),
+    ]);
+    final unique = <String, DanmakuShow>{};
+    for (final rows in lists) {
+      for (final show in rows ?? const <DanmakuShow>[]) {
+        unique.putIfAbsent(show.id, () => show);
+      }
+    }
+    final match = CozyEpisodeMatch.parse('', title: title);
+    if (lists.contains(null) &&
+        !unique.values.any((s) => match.titleRank(title, s.title) > 0)) {
+      // The typed web catalog may be unavailable even when combined search works.
+      try {
+        final response = jsonDecode(
+          await _read(
+            Uri.https('api.bilibili.com', '/x/web-interface/search/all/v2', {
+              'keyword': title.trim(),
+            }),
+          ),
+        );
+        final groups = response['data']?['result'];
+        if (response['code'] != 0 || groups is! List) {
+          throw StateError('搜索暂不可用');
+        }
+        for (final group in _maps(groups)) {
+          final type = group['result_type'];
+          if ((type == 'media_ft' || type == 'media_bangumi') &&
+              group['data'] is List) {
+            for (final show in _parseShows(group['data'], title.trim(), type)) {
+              unique[show.id] = show;
+            }
+          }
+        }
+      } catch (_) {
+        if (unique.isEmpty) throw StateError('搜索暂不可用');
+      }
+    }
+    return unique.values.toList();
+  }
+
+  Future<List<Map>> _rows(String id) async {
+    if (!_id.hasMatch(id)) return [];
+    final previous = _season;
+    if (previous != null &&
+        previous.id == id &&
+        DateTime.now().isBefore(previous.until)) {
+      return previous.rows;
+    }
+    final detail = jsonDecode(
+      await _read(
+        Uri.https('api.bilibili.com', '/pgc/view/web/season', {
+          'season_id': id,
+        }),
+      ),
+    );
+    final result = detail is Map ? detail['result'] : null;
+    if (detail is Map && detail['code'] != null && detail['code'] != 0) {
+      throw StateError('剧集暂时不可用');
+    }
+    final list = result is Map ? result['episodes'] : null;
+
+    final rows = list is List ? list.whereType<Map>().toList() : <Map>[];
+    if (rows.isNotEmpty) {
+      _season = (id: id, until: DateTime.now().add(_reuse), rows: rows);
+    }
+    return rows;
+  }
+
+  Future<List<DanmakuEpisode>> episodes(String showId) async {
+    if (DanmakuPlatform.forShow(showId) != DanmakuPlatform.bili) {
+      return _platforms.episodes(showId);
+    }
+    return [
+      for (final row in await _rows(showId))
+        if (_id.hasMatch('${row['cid']}')) DanmakuEpisode._(row),
+    ];
+  }
+
+  Future<List<CozyComment>> commentsFor(DanmakuEpisode episode) async {
+    final cid = episode.cid;
+    final response = await readCloudResponse(
+      _client,
+      'GET',
+      Uri.https('comment.bilibili.com', '/$cid.xml'),
+      limit: 4 * 1024 * 1024,
+      timeout: const Duration(seconds: 8),
+    );
+    if (response.$1 != 200) throw StateError('弹幕暂时不可用');
+    if (response.$2.isEmpty) return [];
+    var bytes = response.$2;
+    if (!utf8
+        .decode(bytes.take(32).toList(), allowMalformed: true)
+        .trimLeft()
+        .startsWith('<')) {
+      final decoded = <int>[];
+      await for (final chunk in Stream.value(
+        bytes,
+      ).transform(ZLibDecoder(raw: true))) {
+        if (decoded.length + chunk.length > 4 * 1024 * 1024) {
+          throw const FormatException('弹幕文件过大');
+        }
+        decoded.addAll(chunk);
+      }
+      bytes = decoded;
+    }
+
+    return parseCozyDanmaku(utf8.decode(bytes));
+  }
 
   // Public catalog only. Send a title, never the media URL or private file name.
   Future<List<CozyComment>> online(
     String title,
     String episode, {
-    String year = '',
+    String line = '',
+    void Function(CozyTimeline)? onTimeline,
   }) async {
     final term = title.trim();
-    if (!_publicTitle(term)) return [];
-    final number = episodeNumber(episode);
+    if (!validTitle(term)) return [];
+    final key = CozyEpisodeMatch.parse(episode, title: term, line: line);
+    if (key.unsafe) return [];
     for (final type in ['media_ft', 'media_bangumi']) {
-      dynamic search;
+      List<DanmakuShow> rows;
       try {
-        search = jsonDecode(
-          await _read(
-            Uri.https('api.bilibili.com', '/x/web-interface/search/type', {
-              'search_type': type,
-              'keyword': term,
-            }),
-          ),
-        );
-        if (search is! Map || search['code'] != 0) {
-          throw StateError('在线弹幕暂时不可用');
-        }
+        rows = await _catalog(term, type);
       } on Exception {
         if (type == 'media_ft') continue;
         rethrow;
@@ -162,94 +388,40 @@ class CozyDanmakuClient {
         if (type == 'media_ft') continue;
         rethrow;
       }
-      final data = search['data'];
-      final rows = data is Map ? data['result'] : null;
-      if (rows is! List) continue;
       final ids = <String>{};
-      for (final item in rows.whereType<Map>()) {
-        final name = parseFragment(item['title']?.toString() ?? '').text ?? '';
-        final id = item['season_id']?.toString() ?? '';
-        if (cozyTitleMatches(term, name) &&
-            RegExp(r'^[1-9][0-9]*$').hasMatch(id)) {
-          ids.add(id);
+      var best = 0;
+      for (final show in rows) {
+        final name = show.title;
+        final id = show.id;
+        final rank = key.titleRank(term, name);
+        if (rank == 0 || rank < best) {
+          continue;
         }
+        if (rank > best) ids.clear();
+        best = rank;
+        ids.add(id);
       }
       if (ids.isEmpty) continue;
       if (ids.length != 1) return [];
-      final detail = jsonDecode(
-        await _read(
-          Uri.https('api.bilibili.com', '/pgc/view/web/season', {
-            'season_id': ids.single,
-          }),
-        ),
-      );
-      final result = detail is Map ? detail['result'] : null;
-      final published = result is Map ? result['publish'] : null;
-      if (published is Map && RegExp(r'^\d{4}$').hasMatch(year)) {
-        final date = '${published["pub_time"] ?? ""}';
-        if (RegExp(r'^\d{4}').hasMatch(date) && !date.startsWith(year)) {
-          return [];
-        }
+      final list = await _rows(ids.single);
+      final matches = list
+          .where((item) => key.matchesRow(item, single: list.length == 1))
+          .toList();
+      if (matches.length != 1) continue;
+
+      final episode = DanmakuEpisode._(matches.single);
+      if (!_id.hasMatch(episode.cid)) return [];
+      final comments = await commentsFor(episode);
+      if (comments.isNotEmpty) {
+        onTimeline?.call(episode.timeline);
       }
-      final list = result is Map ? result['episodes'] : null;
-      if (list is! List) return [];
-      final matches = list.whereType<Map>().where((item) {
-        if (number == null) return list.length == 1;
-        return episodeNumber(item['title'].toString()) == number;
-      }).toList();
-      if (matches.length != 1) return [];
-      final cid = matches.single['cid'].toString();
-      if (!RegExp(r'^[1-9][0-9]*$').hasMatch(cid)) return [];
-      final response = await readCloudResponse(
-        _client,
-        'GET',
-        Uri.https('comment.bilibili.com', '/$cid.xml'),
-        limit: 4 * 1024 * 1024,
-        timeout: const Duration(seconds: 8),
-      );
-      if (response.$1 != 200 || response.$2.isEmpty) return [];
-      var bytes = response.$2;
-      if (!utf8
-          .decode(bytes.take(32).toList(), allowMalformed: true)
-          .trimLeft()
-          .startsWith('<')) {
-        final decoded = <int>[];
-        await for (final chunk in Stream.value(
-          bytes,
-        ).transform(ZLibDecoder(raw: true))) {
-          if (decoded.length + chunk.length > 4 * 1024 * 1024) {
-            throw const FormatException('弹幕文件过大');
-          }
-          decoded.addAll(chunk);
-        }
-        bytes = decoded;
-      }
-      return parseCozyDanmaku(utf8.decode(bytes));
+      return comments;
     }
     return [];
   }
 
-  static int? episodeNumber(String label) {
-    final name = label.trim().replaceFirst(
-      RegExp(r'\.(mkv|mp4|avi|ts|mov|m4v|webm)$', caseSensitive: false),
-      '',
-    );
-    final chinese = RegExp(r'第\s*0*([1-9]\d{0,3})\s*[集话期]')
-        .allMatches(name)
-        .toList();
-    if (chinese.length == 1) return int.tryParse(chinese.single.group(1)!);
-    if (chinese.length > 1) return null;
-    final numbered = RegExp(
-      r'(?:^|[ ._\-])(?:S\d{1,2}E|EP|第)0*([1-9]\d{0,3})(?:集|话)?(?=$|[ ._\-])',
-      caseSensitive: false,
-    ).allMatches(name).toList();
-    if (numbered.length == 1) return int.tryParse(numbered.single.group(1)!);
-    final match = RegExp(
-      r'^(?:第\s*|(?:S\d+)?EP?\s*)?0*([1-9]\d{0,3})(?:\s*[集话期])?$',
-      caseSensitive: false,
-    ).firstMatch(name);
-    return int.tryParse(match?.group(1) ?? '');
-  }
+  static int? episodeNumber(String label) =>
+      CozyEpisodeMatch.parse(label).number;
 
   Future<List<CozyComment>> search(
     Uri service,
@@ -259,9 +431,9 @@ class CozyDanmakuClient {
     final path = service.path
         .replaceFirst(RegExp(r'/+$'), '')
         .replaceFirst(RegExp(r'/api/v2$'), '');
-    final number = RegExp(
-      r'^(?:第\s*|[Ee][Pp]?\s*)?0*([1-9][0-9]*)(?:\s*[集话期])?$',
-    ).firstMatch(episode.trim())?.group(1);
+    final key = CozyEpisodeMatch.parse(episode, title: title);
+    if (key.unsafe) throw StateError('无法确定本集对应的弹幕');
+    final number = key.number?.toString();
     final result = jsonDecode(
       await _read(
         service.replace(
@@ -275,19 +447,30 @@ class CozyDanmakuClient {
     );
     final shows = result is Map ? result['animes'] : null;
     final ids = <String>{};
+    var best = 0;
     if (shows is List) {
       for (final show in shows.whereType<Map>()) {
-        if (!cozyTitleMatches(title, '${show['animeTitle'] ?? ''}')) continue;
+        final rank = key.titleRank(title, '${show['animeTitle'] ?? ''}');
+        if (rank == 0 || rank < best) continue;
+        if (rank > best) ids.clear();
+        best = rank;
         final episodes = show['episodes'];
         if (episodes is! List) continue;
         for (final item in episodes.whereType<Map>()) {
+          if (!key.matchesRow(
+            item,
+            single: episodes.length == 1,
+            filtered: true,
+          )) {
+            continue;
+          }
           final episodeId = '${item['episodeId'] ?? ''}';
           if (RegExp(r'^[0-9]+$').hasMatch(episodeId)) ids.add(episodeId);
         }
       }
     }
     if (ids.length != 1) {
-      throw StateError(ids.isEmpty ? '没有找到对应影片的弹幕' : '匹配到多条弹幕，请填写本集弹幕文件地址');
+      throw StateError(ids.isEmpty ? '没有找到对应影片的弹幕' : '匹配到多条弹幕，无法确定对应剧集');
     }
     return read(
       service.replace(
@@ -295,6 +478,124 @@ class CozyDanmakuClient {
         queryParameters: {'withRelated': 'true'},
       ),
     );
+  }
+
+  late final _platforms = _Platforms(_client);
+
+  Future<List<DanmakuShow>> catalog(
+    String title,
+    Set<DanmakuPlatform> enabled,
+  ) async {
+    if (!validTitle(title)) return [];
+    final term = title.trim();
+    final tasks = [
+      if (enabled.contains(DanmakuPlatform.bili)) searchShows(term),
+      if (enabled.contains(DanmakuPlatform.iqiyi)) _platforms.searchIqiyi(term),
+      if (enabled.any(
+        (p) => p != DanmakuPlatform.bili && p != DanmakuPlatform.iqiyi,
+      ))
+        _platforms.searchCatalog(term, enabled),
+    ];
+    final results = await Future.wait(
+      tasks.map(
+        (t) => t
+            .timeout(const Duration(seconds: 10))
+            .then<List<DanmakuShow>?>((v) => v, onError: (_) => null),
+      ),
+    );
+    final unique = <String, DanmakuShow>{};
+    for (final list in results) {
+      for (final show in list ?? const <DanmakuShow>[]) {
+        unique[show.id] = show;
+      }
+    }
+    if (unique.isEmpty && results.contains(null)) throw StateError('搜索暂不可用');
+    final list = unique.values.toList();
+    final key = CozyEpisodeMatch.parse('', title: term);
+    int relevance(DanmakuShow s) => key.titleRank(term, s.title);
+    // Preserve the provider's relevance order for equally ranked hits.
+    final groups = [<DanmakuShow>[], <DanmakuShow>[], <DanmakuShow>[]];
+    for (final show in list) {
+      groups[relevance(show)].add(show);
+    }
+    return groups.reversed.expand((g) => g).toList();
+  }
+
+  Future<DanmakuTrack> track(DanmakuEpisode episode, int positionMs) async {
+    if (episode.platform == DanmakuPlatform.bili) {
+      return DanmakuTrack(episode, await commentsFor(episode));
+    }
+    return _platforms.open(episode, positionMs);
+  }
+
+  Future<List<DanmakuTrack>> matchTracks(
+    String title,
+    String episode, {
+    required Set<DanmakuPlatform> platforms,
+    required CozyTimeline video,
+    required int positionMs,
+    String year = '',
+    String line = '',
+  }) async {
+    final term = title.trim();
+    final key = CozyEpisodeMatch.parse(episode, title: term, line: line);
+    if (!validTitle(term) || key.unsafe) return [];
+    final shows = await catalog(term, platforms);
+    final result = await Future.wait(
+      platforms.map((platform) async {
+        final candidates = <DanmakuShow>[];
+        var best = 0;
+        for (final show in shows) {
+          if (DanmakuPlatform.forShow(show.id) != platform) continue;
+          var score = key.titleRank(term, show.title);
+          if (score == 0) continue;
+          final known = RegExp(r'^(?:19|20)\d\d').stringMatch(show.description);
+          if (year.length == 4 && known != null) {
+            if (known != year) continue;
+            score += 2;
+          }
+          if (score < best) continue;
+          if (score > best) candidates.clear();
+          best = score;
+          candidates.add(show);
+        }
+        if (candidates.length != 1) return null;
+        try {
+          final eps = await episodes(candidates.single.id)
+              .timeout(const Duration(seconds: 10));
+          final matches = eps.where(
+            (e) => key.matchesRow({
+              'title': e.title,
+              'long_title': e.subtitle,
+            }, single: eps.length == 1),
+          );
+          if (matches.length != 1) return null;
+          final ep = matches.single;
+          final expected = ep.timeline.durationMs;
+          final actual = video.durationMs;
+          if (expected != null && actual != null && actual > 0) {
+            final delta = (expected - actual).abs();
+            if (delta > 180000 || delta > expected * .15) return null;
+          }
+          final item = await track(
+            ep,
+            positionMs,
+          ).timeout(const Duration(seconds: 12));
+          return item.comments.isEmpty ? null : item;
+        } catch (_) {
+          return null;
+        }
+      }),
+    );
+    final tracks = result.whereType<DanmakuTrack>().toList();
+    int distance(DanmakuTrack t) {
+      final ref = t.episode.timeline.durationMs;
+      if (ref == null || video.durationMs == null) return 999999;
+      return (ref - video.durationMs!).abs();
+    }
+
+    tracks.sort((a, b) => distance(a).compareTo(distance(b)));
+    return tracks;
   }
 
   void close() => _client.close();

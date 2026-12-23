@@ -31,7 +31,6 @@ class CozyMediaProbe {
     bool Function(Uri)? allowsAddress,
     int? bitrate,
     void Function(CozyPlayback)? onResolved,
-    void Function(String)? onPlaylist,
     void Function(int)? onBytes,
     bool requireFileRange = false,
     int? expectedSize,
@@ -65,14 +64,7 @@ class CozyMediaProbe {
         request.headers.addAll(headers);
         final inspect =
             onResolved != null && !requireFileRange && allowsAddress == null;
-        // Reuse the playback probe for VOD markers, keeping discovery and
-        // binary segment samples small.
-        const playlistLimit = 512 * 1024;
-        final readPlaylist = onPlaylist != null && !requireFileRange;
-        request.headers['Range'] =
-            readPlaylist && uri.path.toLowerCase().endsWith('.m3u8')
-            ? 'bytes=0-${playlistLimit - 1}'
-            : inspect && !playlist
+        request.headers['Range'] = inspect && !playlist
             ? 'bytes=0-65535'
             : 'bytes=0-4095';
         http.StreamedResponse response;
@@ -136,18 +128,14 @@ class CozyMediaProbe {
           var limit = 4096;
           while (bytes.length < limit &&
               await stream.moveNext().timeout(remaining())) {
-            if ((readPlaylist || (inspect && !playlist)) && bytes.length < 32) {
+            if (inspect && !playlist && bytes.length < 32) {
               final prefix = utf8.decode([
                 ...bytes,
                 ...stream.current.take(32),
               ], allowMalformed: true).trimLeft();
-              if (readPlaylist && prefix.startsWith('#EXTM3U')) {
-                limit = playlistLimit;
-              } else if (inspect &&
-                  !playlist &&
-                  (prefix.startsWith('<') ||
-                      prefix.startsWith('{') ||
-                      prefix.startsWith('#EXTM3U'))) {
+              if (prefix.startsWith('<') ||
+                  prefix.startsWith('{') ||
+                  prefix.startsWith('#EXTM3U')) {
                 limit = 65536;
               }
             }
@@ -193,7 +181,6 @@ class CozyMediaProbe {
       if (text.startsWith('#EXTM3U')) {
         if (requireFileRange) throw const FormatException('返回的是播放清单');
         final variants = _videoVariants(text);
-        if (variants.isEmpty) onPlaylist?.call(text);
         if (qualities.isEmpty && variants.isNotEmpty) {
           qualities = _qualityOptions(variants);
           if (qualities.isNotEmpty) onQualities?.call(qualities);

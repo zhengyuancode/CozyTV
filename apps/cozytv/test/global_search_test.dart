@@ -27,6 +27,50 @@ CozyPage page(String title, {int number = 1, int pages = 1}) =>
     CozyPage([CozyVideo(id: 'same-id', title: title)], number, pages);
 
 void main() {
+  test(
+    'classify drive-only search hits without guessing from movie titles',
+    () {
+      final ordinary = source('movies');
+      final drive = CozyLine('线路 1', [
+        CozyEpisode('1', Uri.parse('https://pan.quark.cn/s/abc')),
+      ]);
+      final stream = CozyLine('线路 2', [
+        CozyEpisode('2', Uri.parse('https://video.test/2.m3u8')),
+      ]);
+      CozySearchHit hit(
+        List<CozyLine> lines, {
+        String id = '1',
+        CozySource? from,
+      }) => CozySearchHit(
+        from ?? ordinary,
+        CozyVideo(id: id, title: '网盘上的故事', lines: lines),
+      );
+      expect(hit([]).isCloud, isFalse);
+      expect(hit([drive]).isCloud, isTrue);
+      expect(hit([drive, stream]).isCloud, isFalse);
+      expect(hit([CozyLine('百度网盘', stream.episodes)]).isCloud, isTrue);
+      expect(hit([], id: 'https://www.alipan.com/s/abc').isCloud, isTrue);
+      expect(
+        hit([], id: 'https://pan.quark.cn.example.org/s/abc').isCloud,
+        isFalse,
+      );
+      expect(hit([], from: source('quark', script: true)).isCloud, isTrue);
+      expect(
+        hit(
+          [stream],
+          from: CozySource(
+            id: 'pomo',
+            name: '目录',
+            api: Uri.https('catalog.test'),
+            type: 3,
+            ext: 'cozytv:catalog:pomo',
+          ),
+        ).isCloud,
+        isTrue,
+      );
+    },
+  );
+
   test('fast workers drain the queue and new sources join once during a slow search', () async {
     final slow = Completer<CozyPage>();
     final calls = <String>[];

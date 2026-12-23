@@ -30,17 +30,30 @@ class _CozyCatalogTitleState extends State<CozyCatalogTitle> {
   );
   final _unavailable = <Uri>{};
 
-  CozyCloudTitle _title(CozyCloudShare share, {Widget? sourceAction}) =>
-      CozyCloudTitle(
-        video: widget.video,
-        share: share,
-        ali: widget.drive,
-        sourceAction: sourceAction,
-      );
+  Widget _title(
+    CozyCloudShare share, {
+    Widget? sourceAction,
+    List<CozyCloudShare> alternatives = const [],
+  }) => CozyCloudTitle(
+    key: ObjectKey(share.url),
+    video: widget.video,
+    share: share,
+    alternatives: alternatives,
+    ali: widget.drive,
+    sourceAction: sourceAction,
+  );
 
-  Future<void> _open(CozyCloudShare share) async {
-    final unavailable = await Navigator.of(context)
-        .push<bool>(MaterialPageRoute(builder: (_) => _title(share)));
+  Future<void> _open(
+    CozyCloudShare share,
+    Iterable<CozyCloudShare> available,
+  ) async {
+    final others = available
+        .where((s) => s.provider == share.provider && s.url != share.url)
+        .take(4)
+        .toList();
+    final unavailable = await Navigator.of(context).push<bool>(
+      MaterialPageRoute(builder: (_) => _title(share, alternatives: others)),
+    );
     if (mounted && unavailable == true) {
       setState(() => _unavailable.add(share.url));
     }
@@ -81,16 +94,25 @@ class _CozyCatalogTitleState extends State<CozyCatalogTitle> {
             ),
           ),
           _ when available.isEmpty => const Center(
-            child: Text('没有可打开的阿里云盘或夸克分享，可返回搜索结果换源'),
+            child: Text('没有可打开的网盘分享，可返回搜索结果换源'),
           ),
           _ => ListView(
             children: [
               for (final (index, share) in shares.indexed)
                 if (!_unavailable.contains(share.url))
                   ListTile(
-                    leading: const Icon(Icons.play_circle_outline),
+                    leading: Icon(switch (share.provider) {
+                      CozyCloudProvider.baidu => Icons.folder_outlined,
+                      CozyCloudProvider.uc => Icons.cloud_outlined,
+                      _ => Icons.play_circle_outline,
+                    }),
                     title: Text('${share.provider.label} · 线路 ${index + 1}'),
-                    onTap: () => _open(share),
+                    subtitle: Text(switch (share.provider) {
+                      CozyCloudProvider.uc => '分享预览 · 登录后可尝试转存',
+                      CozyCloudProvider.baidu => '浏览目录 · 登录后可尝试转存',
+                      _ => 'CozyTV 播放',
+                    }),
+                    onTap: () => _open(share, available),
                   ),
             ],
           ),

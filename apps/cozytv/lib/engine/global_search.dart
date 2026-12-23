@@ -1,15 +1,37 @@
 import 'dart:async';
 import 'dart:collection';
 
+import 'cloud_media.dart';
 import 'cozy_engine.dart';
 import 'models.dart';
 import 'source_discovery.dart';
 import 'title_match.dart';
 
 class CozySearchHit {
-  const CozySearchHit(this.source, this.video);
+  CozySearchHit(this.source, this.video);
   final CozySource source;
   final CozyVideo video;
+  late final bool isCloud = _classifyCloud();
+
+  // Use only metadata already returned by search. Mixed titles with a
+  // regular option stay in the ordinary list, with all their lines intact.
+  bool _classifyCloud() {
+    if (source.isCloudCatalog || isCloudUrl(source.api)) return true;
+    if (video.lines.isNotEmpty) {
+      return video.lines.every(
+        (line) =>
+            isCloudLineName(line.name) ||
+            line.episodes.isNotEmpty &&
+                line.episodes.every(
+                  (episode) =>
+                      isCloudLineName(episode.flag) || isCloudUrl(episode.url),
+                ),
+      );
+    }
+    if (isCloudLineName(source.name)) return true;
+    final link = video.id.contains('://') ? Uri.tryParse(video.id) : null;
+    return link != null && isCloudUrl(link);
+  }
 }
 
 class CozySearchSource {

@@ -17,7 +17,8 @@ const detail = r'''
  <p><a href="https://pan.quark.cn/s/item">夸克线路</a> 提取码：Ab12</p>
  <p><a href="https://pan.quark.cn/s/item">重复线路</a></p>
  <script>const link = "https:\/\/www.alipan.com\/s\/aliyun";</script>
- <p><a href="https://pan.baidu.com/s/1ignored">百度</a></p>
+ <p><a data-url="https://drive.uc.cn/s/uc12">UC</a></p>
+ <p><a href="https://pan.baidu.com/s/1baidu?pwd=DB12">百度</a></p>
 </main>
 ''';
 
@@ -60,7 +61,7 @@ void main() {
       expect(catalog.isBundledMirror(imported), isTrue);
       expect(await catalog.probe(imported), isTrue);
       final page = await catalog.browse(source, '奥本海默', 1);
-      expect((await catalog.shares(page.videos.single)).length, 2);
+      expect((await catalog.shares(page.videos.single)).length, 4);
     }
   });
 
@@ -210,9 +211,12 @@ void main() {
       final shares = await catalog.shares(result.videos.single);
       expect(shares.map((share) => share.provider), [
         CozyCloudProvider.quark,
+        CozyCloudProvider.uc,
+        CozyCloudProvider.baidu,
         CozyCloudProvider.alipan,
       ]);
       expect(shares.first.code, 'Ab12');
+      expect(shares[2].code, 'DB12');
     },
   );
 

@@ -1,9 +1,6 @@
 import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
-
-import 'transfer_settings.dart';
-
 import 'package:qr_flutter/qr_flutter.dart';
 
 import '../engine/ali_share.dart';
@@ -21,7 +18,6 @@ class CozyAliSharePage extends StatefulWidget {
 }
 
 class _CozyAliSharePageState extends State<CozyAliSharePage> {
-  late final _transfers = playerTransfers(context);
   final _link = TextEditingController();
   final _code = TextEditingController();
   final _folders = <({String id, String title})>[];
@@ -149,17 +145,10 @@ class _CozyAliSharePageState extends State<CozyAliSharePage> {
     if (!await _login()) return;
     final CozyPlayback playback;
     try {
-      playback = await widget.drive.playback(
-        share,
-        file,
-        transfers: _transfers,
-      );
+      playback = await widget.drive.playback(share, file);
     } on AliLoginRequired {
       if (!mounted || !await _login()) return;
-      await _watch(
-        file,
-        await widget.drive.playback(share, file, transfers: _transfers),
-      );
+      await _watch(file, await widget.drive.playback(share, file));
       return;
     }
     await _watch(file, playback);
@@ -170,21 +159,18 @@ class _CozyAliSharePageState extends State<CozyAliSharePage> {
     await Navigator.of(context).push<void>(
       MaterialPageRoute(
         builder: (_) => CozyDirectWatch(
-          refresh: () =>
-              widget.drive.playback(_share!, file, transfers: _transfers),
-          preview: () => widget.drive.preview(_share!, file),
+          fileIdentity: 'ali:${file.id}',
+          refresh: () => widget.drive.playback(_share!, file),
           title: file.name,
           movieTitle: widget.result?.title ?? _folders.first.title,
           playback: playback,
         ),
       ),
     );
-    await _transfers.release();
   }
 
   @override
   void dispose() {
-    unawaited(_transfers.close());
     _link.dispose();
     _code.dispose();
     super.dispose();
@@ -233,19 +219,6 @@ class _CozyAliSharePageState extends State<CozyAliSharePage> {
                   title: const Text('参与全源搜索'),
                   subtitle: Text(widget.drive.signedIn ? '已登录' : '未登录'),
                 ),
-                if (widget.drive.signedIn)
-                  ListTile(
-                    title: const Text('临时播放'),
-                    subtitle: const Text('自动转存与副本清理'),
-                    onTap: _busy
-                        ? null
-                        : () => showDialog<void>(
-                            context: context,
-                            builder: (_) => TransferSettings(
-                              open: widget.drive.accountDrive,
-                            ),
-                          ),
-                  ),
                 TextField(
                   controller: _link,
                   enabled: !_busy,

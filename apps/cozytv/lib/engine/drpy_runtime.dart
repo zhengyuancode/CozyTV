@@ -22,6 +22,22 @@ typedef CozyScriptRequest = Future<Map<String, dynamic>> Function(
 /// that worker, while Dart networking and Flutter continue on the caller isolate.
 /// No Java, Node executable, remote service or per-site Dart implementation.
 class CozyDrpyRuntime {
+  // Application shutdown can bypass widget disposal. A worker in box.take()
+  // cannot process an isolate kill or a stop message until we wake it.
+  static final _active = <CozyDrpyRuntime>{};
+  static bool _exiting = false;
+
+  static Future<void> shutdownAll() async {
+    _exiting = true;
+    final workers = _active.toList();
+    for (final worker in workers) {
+      worker.close();
+    }
+    await Future.wait<void>([
+      for (final worker in workers) worker._exited!.future,
+    ]);
+  }
+
   CozyDrpyRuntime({
     Future<String> Function()? parserLoader,
     CozyScriptRequest? request,
@@ -34,9 +50,7 @@ class CozyDrpyRuntime {
   final Duration cpuLimit;
   final transport = CozyScriptTransport();
   final _pending = <int, Completer<Map<String, dynamic>>>{};
-  final _boxes = <Mailbox>{};
   final _moduleCache = <String, String>{};
-  ReceivePort? _inbox;
   SendPort? _commands;
   Mailbox? _mailbox;
   Completer<void>? _exited;
@@ -49,14 +63,22 @@ class CozyDrpyRuntime {
   Future<void> _boot() => _booting ??= _start();
   Future<void> _start() async {
     final parser = await _parserLoader();
-    if (_closed) throw StateError('脚本运行环境已关闭');
+    if (_closed || _exiting) throw StateError('脚本运行环境已关闭');
     final ready = Completer<void>();
     final exited = _exited = Completer<void>();
     final mailbox = _mailbox = Mailbox();
-    final inbox = _inbox = ReceivePort();
+    final inbox = ReceivePort();
+    _active.add(this);
+    unawaited(
+      exited.future.then((_) {
+        _active.remove(this);
+        inbox.close();
+      }),
+    );
     inbox.listen((message) {
       if (message is SendPort) {
         _commands = message;
+        if (_closed) message.send(null);
         ready.complete();
       } else if (message is Map && message['network'] == true) {
         unawaited(_network(message));
@@ -94,11 +116,9 @@ class CozyDrpyRuntime {
   }
 
   Future<void> _network(Map message) async {
-    final box = (message['box'] as Sendable<Mailbox>).materialize();
-    _boxes.add(box);
+    if (_closed) return;
     Map<String, dynamic> result;
     try {
-      if (_closed) throw StateError('脚本运行环境已关闭');
       final url = message['url'] as String;
       final scope = message['scope'] as String;
       final options = Map<String, dynamic>.from(message['options'] as Map);
@@ -110,6 +130,7 @@ class CozyDrpyRuntime {
             await (_requestOverride?.call(scope, url, options) ??
                     _request(scope, url, options, module: module))
                 .timeout(const Duration(seconds: 22));
+        if (_closed) return;
         if (module && result['code'] == 200 && result['content'] is String) {
           if (_moduleCache.length >= 16) {
             _moduleCache.remove(_moduleCache.keys.first);
@@ -124,12 +145,11 @@ class CozyDrpyRuntime {
         'headers': {'error': '$error'},
       };
     }
+    if (_closed || _failure != null) return;
     try {
-      box.put(Uint8List.fromList(utf8.encode(jsonEncode(result))));
+      _mailbox!.put(Uint8List.fromList(utf8.encode(jsonEncode(result))));
     } on StateError {
-      // Shutdown closed the mailbox and woke the worker.
-    } finally {
-      _boxes.remove(box);
+      // The worker already exited.
     }
   }
 
@@ -182,9 +202,10 @@ class CozyDrpyRuntime {
     final result = Completer<Map<String, dynamic>>();
     _queue = _queue.then((_) async {
       try {
-        if (_closed) throw StateError('脚本运行环境已关闭');
+        if (_closed || _exiting) throw StateError('脚本运行环境已关闭');
         if (_failure != null) throw _failure!;
         await _boot();
+        if (_closed || _exiting) throw StateError('脚本运行环境已关闭');
         final id = ++_next;
         final response = Completer<Map<String, dynamic>>();
         _pending[id] = response;
@@ -206,24 +227,13 @@ class CozyDrpyRuntime {
   void close() {
     if (_closed) return;
     _closed = true;
-    transport.close();
     _mailbox?.close();
-    for (final box in _boxes) {
-      box.close();
-    }
-    _boxes.clear();
     _commands?.send(null);
+    transport.close();
     for (final pending in _pending.values) {
       pending.completeError(StateError('脚本运行环境已关闭'));
     }
     _pending.clear();
-    // Let the worker unwind native callbacks and release its own JS heap.
-    unawaited(
-      _queue.whenComplete(() async {
-        await _exited?.future;
-        _inbox?.close();
-      }),
-    );
   }
 }
 
@@ -274,7 +284,6 @@ Future<void> _drpyWorker(
           };
           host.send({
             'network': true,
-            'box': box.asSendable,
             'scope': identity,
             'url': url,
             'options': options,

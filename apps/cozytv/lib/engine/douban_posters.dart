@@ -42,27 +42,66 @@ class CozyDoubanPosters {
     });
   }
 
+  final _suggestions = <String, List<String>>{};
+
+  Future<List<Map>> _subjects(String title) async {
+    final response = await readCloudResponse(
+      _client,
+      'GET',
+      Uri.https('movie.douban.com', '/j/subject_suggest', {'q': title}),
+      headers: CozyDoubanRecommendations.headers,
+      timeout: const Duration(seconds: 4),
+    );
+    if (response.$1 != 200) return [];
+    final rows = jsonDecode(utf8.decode(response.$2));
+    return rows is List
+        ? rows
+              .whereType<Map>()
+              .where((row) => const {'movie', 'tv'}.contains(row['type']))
+              .toList()
+        : [];
+  }
+
+  // Only committed title text is eligible. Never submit history or a pasted link.
+  Future<List<String>> suggest(String input) async {
+    final query = input.trim();
+    if (_closed ||
+        query.isEmpty ||
+        query.length > 64 ||
+        RegExp(r'[\\/=?@&%:\n]|\.[a-zA-Z]{2,}(?:\s|$)').hasMatch(query)) {
+      return [];
+    }
+    final cached = _suggestions[query];
+    if (cached != null) return cached;
+    try {
+      final titles = (await _subjects(query))
+          .map((row) => row['title'])
+          .whereType<String>()
+          .map((t) => t.trim())
+          .where((t) => t.isNotEmpty && t.length <= 100)
+          .toSet()
+          .take(12)
+          .toList();
+      if (!_closed && titles.isNotEmpty) {
+        if (_suggestions.length >= 48) {
+          _suggestions.remove(_suggestions.keys.first);
+        }
+        _suggestions[query] = titles;
+      }
+      return titles;
+    } catch (_) {
+      return [];
+    }
+  }
+
   Future<String> _lookup(String title, String year) async {
     if (_closed) return '';
     try {
-      final uri = Uri.https('movie.douban.com', '/j/subject_suggest', {
-        'q': title,
-      });
-      final response = await readCloudResponse(
-        _client,
-        'GET',
-        uri,
-        headers: CozyDoubanRecommendations.headers,
-        timeout: const Duration(seconds: 5),
-      );
-      if (response.$1 != 200) return '';
-      final rows = jsonDecode(utf8.decode(response.$2));
-      if (rows is! List) return '';
+      final rows = await _subjects(title);
       final matches = <String, String>{};
-      for (final row in rows.whereType<Map>()) {
+      for (final row in rows) {
         final id = '${row['id'] ?? ''}';
         if (id.isEmpty ||
-            !{'movie', 'tv'}.contains(row['type']) ||
             !cozyTitleMatches(title, '${row['title'] ?? ''}') ||
             (year.isNotEmpty && year != '${row['year'] ?? ''}')) {
           continue;
@@ -87,6 +126,7 @@ class CozyDoubanPosters {
   void close() {
     _closed = true;
     _cache.clear();
+    _suggestions.clear();
     _client.close();
   }
 }

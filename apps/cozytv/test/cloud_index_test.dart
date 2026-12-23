@@ -2,6 +2,27 @@ import 'package:cozytv/engine/cloud_index.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test('UC and Baidu retain share codes and reject unrelated hosts', () {
+    final uc = parseCozyCloudShare('https://drive.uc.cn/s/abc123/?pwd=uC34')!;
+    final bd = parseCozyCloudShare(
+      'https://pan.baidu.com/share/init?surl=xyz&pwd=Bd56',
+    )!;
+    expect(uc.provider, CozyCloudProvider.uc);
+    expect(uc.code, 'uC34');
+    expect(bd.url.toString(), 'https://pan.baidu.com/s/1xyz?pwd=Bd56');
+    expect(bd.provider, CozyCloudProvider.baidu);
+    expect(
+      parseCozyCloudShare('https://drive.uc.cn.attacker.test/s/abc'),
+      isNull,
+    );
+    expect(parseCozyCloudShare('https://user@drive.uc.cn/s/abc'), isNull);
+    expect(parseCozyCloudShare('https://drive.uc.cn/s/abc/external'), isNull);
+    expect(
+      parseCozyCloudShare('https://drive.uc.cn/s/abc?pwd=bad!')!.code,
+      isEmpty,
+    );
+  });
+
   test('catalog links retain provider identity and extraction codes', () {
     final ali = parseCozyCloudShare(
       'https://www.aliyundrive.com/s/exact?pwd=abc1',
@@ -20,29 +41,12 @@ void main() {
     );
   });
 
-  test('navigation rejects misleading domains and unrelated targets', () {
+  test('share parsing rejects misleading domains and unrelated targets', () {
     expect(
       parseCozyCloudShare('https://pan.quark.cn@other.test/s/fake'),
       isNull,
     );
     expect(parseCozyCloudShare('https://pan.baidu.com/disk/main'), isNull);
-    expect(
-      CozyCloudProvider.baidu.allowsWebNavigation(
-        Uri.parse('https://passport.baidu.com/v2/'),
-      ),
-      isTrue,
-    );
-    expect(
-      CozyCloudProvider.baidu.allowsWebNavigation(
-        Uri.parse('https://pan.baidu.com.example/'),
-      ),
-      isFalse,
-    );
-    expect(
-      CozyCloudProvider.quark.allowsWebNavigation(
-        Uri.parse('http://pan.quark.cn/'),
-      ),
-      isFalse,
-    );
+    expect(parseCozyCloudShare('http://pan.quark.cn/s/abc'), isNull);
   });
 }

@@ -14,6 +14,7 @@ class CozyDirectWatch extends StatefulWidget {
     super.key,
     required this.title,
     required this.movieTitle,
+    required this.fileIdentity,
     required this.playback,
     this.start,
     required this.refresh,
@@ -21,6 +22,7 @@ class CozyDirectWatch extends StatefulWidget {
   });
   final String title;
   final String movieTitle;
+  final String fileIdentity;
   final CozyPlayback playback;
   final Duration? start;
   final Future<CozyPlayback> Function() refresh;
@@ -36,7 +38,6 @@ class _CozyDirectWatchState extends State<CozyDirectWatch> {
   int _attempt = 0;
   late CozyPlaybackKind _kind = widget.playback.kind;
   bool _previewOnly = false;
-  late CozyPlayback _current = widget.playback;
   bool _failed = false;
   bool _retried = false;
   bool _loading = true;
@@ -56,22 +57,11 @@ class _CozyDirectWatchState extends State<CozyDirectWatch> {
       },
     );
     _controller = VideoController(_player);
-    _danmaku.follow(_player);
-    _danmaku.reset(widget.movieTitle, widget.title);
+    _danmaku.reset(widget.movieTitle, widget.title, scope: widget.fileIdentity);
     _danmaku.qualities = () => [
-      if (!_loading && _current.renditions.length > 1)
-        for (final item in _current.renditions.entries)
-          (
-            label: item.key,
-            selected: item.value == _current.url,
-            choose: () {
-              _previewOnly = _kind == CozyPlaybackKind.sharePreview;
-              _open(start: _player.state.position, rendition: item.key);
-            },
-          ),
       if (widget.preview != null && !_loading)
         (
-          label: _kind != CozyPlaybackKind.sharePreview ? '切到分享预览' : '尝试原文件',
+          label: _kind == CozyPlaybackKind.originalFile ? '切到分享预览' : '尝试原文件',
           selected: false,
           choose: _changeQuality,
         ),
@@ -79,7 +69,7 @@ class _CozyDirectWatchState extends State<CozyDirectWatch> {
     _open(start: widget.start);
   }
 
-  Future<void> _open({Duration? start, String? rendition}) async {
+  Future<void> _open({Duration? start}) async {
     final attempt = ++_attempt;
     _danmaku.showOpening();
     _player.resetSeek();
@@ -93,14 +83,11 @@ class _CozyDirectWatchState extends State<CozyDirectWatch> {
     try {
       if (attempt > 1) await _player.stop();
       if (!mounted || _failed || attempt != _attempt) return;
-      final resolve = _previewOnly
-          ? widget.preview ?? widget.refresh
-          : widget.refresh;
+      final resolve = _previewOnly ? widget.preview! : widget.refresh;
       final playback = attempt == 1
           ? widget.playback
-          : (await resolve()).rendition(rendition);
+          : await resolve().timeout(const Duration(seconds: 45));
       if (!mounted || _failed || attempt != _attempt) return;
-      _current = playback;
       _kind = playback.kind;
       final native = _player.platform;
       if (native is NativePlayer) {
@@ -121,6 +108,7 @@ class _CozyDirectWatchState extends State<CozyDirectWatch> {
       );
       if (mounted && !_failed && attempt == _attempt) {
         _danmaku.showMessage(null);
+        unawaited(_danmaku.mediaReady(_player));
         setState(() => _loading = false);
         unawaited(
           _danmaku.load(
@@ -146,13 +134,13 @@ class _CozyDirectWatchState extends State<CozyDirectWatch> {
   }
 
   void _changeQuality() {
-    _previewOnly = _kind != CozyPlaybackKind.sharePreview;
+    _previewOnly = _kind == CozyPlaybackKind.originalFile;
     _open(start: _failed ? _retryAt : _player.state.position);
   }
 
   Widget _switchQuality() => TextButton(
     onPressed: _changeQuality,
-    child: Text(_kind != CozyPlaybackKind.sharePreview ? '切到分享预览' : '尝试原文件'),
+    child: Text(_kind == CozyPlaybackKind.originalFile ? '切到分享预览' : '尝试原文件'),
   );
 
   @override
@@ -211,26 +199,6 @@ class _CozyDirectWatchState extends State<CozyDirectWatch> {
                     children: [
                       _danmaku.button(active: true),
                       if (widget.preview != null) _switchQuality(),
-                      if (_current.renditions.length > 1)
-                        PopupMenuButton<String>(
-                          onSelected: (label) {
-                            _previewOnly =
-                                _kind == CozyPlaybackKind.sharePreview;
-                            _open(
-                              start: _player.state.position,
-                              rendition: label,
-                            );
-                          },
-                          itemBuilder: (_) => [
-                            for (final item in _current.renditions.entries)
-                              CheckedPopupMenuItem(
-                                value: item.key,
-                                checked: item.value == _current.url,
-                                child: Text(item.key),
-                              ),
-                          ],
-                          child: const Text('选择画质'),
-                        ),
                       StreamBuilder<VideoParams>(
                         stream: _player.stream.videoParams,
                         initialData: _player.state.videoParams,
@@ -240,9 +208,9 @@ class _CozyDirectWatchState extends State<CozyDirectWatch> {
                           final origin = switch (_kind) {
                             CozyPlaybackKind.originalFile => '网盘原文件',
                             CozyPlaybackKind.sharePreview =>
-                              _current.previewLabel,
+                              _previewOnly ? '网盘分享预览' : '原文件暂不可用，正在使用分享预览',
                             CozyPlaybackKind.stream => '网盘视频',
-                            CozyPlaybackKind.driveTranscode => '网盘转码',
+                            CozyPlaybackKind.temporaryFile => '夸克临时播放',
                           };
                           return Text(
                             width != null &&

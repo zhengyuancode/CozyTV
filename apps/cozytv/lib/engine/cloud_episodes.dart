@@ -20,10 +20,11 @@ class CozyCloudEpisodes<T> {
   final _files = <String, T>{};
 
   Future<CozyVideo> detail(CozyVideo video, {bool Function()? active}) async {
-    final folders = Queue.of([(id: root, name: label, cursor: '')]);
+    final folders = Queue.of([(id: root, name: label, path: '', cursor: '')]);
     final visited = <(String, String)>{};
     final found = <String, T>{};
-    final lines = <String, ({String name, List<CozyEpisode> episodes})>{};
+    final lines =
+        <String, ({String name, String path, List<CozyEpisode> episodes})>{};
     final deadline = DateTime.now().add(const Duration(seconds: 16));
     Object? folderError;
     // Large collections remain accessible through the provider's file browser.
@@ -43,15 +44,28 @@ class CozyCloudEpisodes<T> {
       }
       if (active?.call() == false) throw StateError('已关闭网盘详情');
       if (page.next.isNotEmpty) {
-        folders.addLast((id: folder.id, name: folder.name, cursor: page.next));
+        folders.addLast((
+          id: folder.id,
+          name: folder.name,
+          path: folder.path,
+          cursor: page.next,
+        ));
       }
       for (final entry in page.entries) {
         if (entry.folder) {
-          folders.addLast((id: entry.id, name: entry.name, cursor: ''));
+          folders.addLast((
+            id: entry.id,
+            name: entry.name,
+            path: '${folder.path}/${entry.name}',
+            cursor: '',
+          ));
         } else if (!found.containsKey(entry.id) && found.length < 360) {
           found[entry.id] = entry.file;
           lines
-              .putIfAbsent(folder.id, () => (name: folder.name, episodes: []))
+              .putIfAbsent(
+                folder.id,
+                () => (name: folder.name, path: folder.path, episodes: []),
+              )
               .episodes
               .add(
                 CozyEpisode(
@@ -89,6 +103,7 @@ class CozyCloudEpisodes<T> {
             lines.length == 1 ? label : line.name,
             line.episodes
               ..sort((a, b) => sortKey(a.name).compareTo(sortKey(b.name))),
+            folder: line.path,
           ),
       ],
     );

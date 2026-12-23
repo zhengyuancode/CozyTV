@@ -31,6 +31,7 @@ flutter_macos_podfile_setup
 
 target 'Runner' do
   use_frameworks!
+  pod 'irohdart_ffi', :podspec => '../tool/irohdart_ffi.podspec'
 
   flutter_install_all_macos_pods File.dirname(File.realpath(__FILE__))
   target 'RunnerTests' do

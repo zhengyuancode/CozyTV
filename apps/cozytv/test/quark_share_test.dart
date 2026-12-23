@@ -9,6 +9,55 @@ import 'package:http/testing.dart';
 
 void main() {
   test(
+    'share preview uses authorized video-preview CDN, never the PNG thumbnail',
+    () async {
+      final client = CozyQuarkShare(
+        parseCozyCloudShare('https://pan.quark.cn/s/share')!,
+        client: MockClient((r) async {
+          final data = switch (r.url.pathSegments.last) {
+            'token' => {'stoken': 'temporary'},
+            'video_preview' => {
+              'preview_url': 'https://dl-c-zb-u.drive.quark.cn/poster.png',
+              'play_info': {
+                'duration': 120,
+                'success': true,
+                'url': 'https://video-preview-c-zb.drive.quark.cn/video',
+                'height': 654,
+              },
+              'video_list': [
+                {
+                  'height': 2160,
+                  'url':
+                      'https://video-preview-c-zb.drive.quark.cn.invalid/movie',
+                },
+                {
+                  'height': 2160,
+                  'url': 'https://video-preview-c-zb.drive.quark.cn/denied',
+                  'success': false,
+                },
+              ],
+            },
+            _ => fail('Unexpected media request'),
+          };
+          return http.Response(jsonEncode({'code': 0, 'data': data}), 200);
+        }),
+      );
+      addTearDown(client.close);
+      final playback = await client.preview((
+        id: 'one',
+        token: 'token',
+        name: 'film',
+        folder: false,
+      ));
+      expect(playback.url.host, 'video-preview-c-zb.drive.quark.cn');
+      expect(playback.previewDuration, const Duration(seconds: 120));
+      expect(playback.renditions.keys, ['654p']);
+      expect(playback.kind, CozyPlaybackKind.sharePreview);
+      expect(playback.headers.containsKey('Cookie'), isFalse);
+    },
+  );
+
+  test(
     'uses a readable authorized stream before requesting the public preview',
     () async {
       final requests = <String>[];

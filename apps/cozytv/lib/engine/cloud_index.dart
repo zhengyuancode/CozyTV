@@ -10,30 +10,13 @@ enum CozyCloudProvider {
     'www.aliyundrive.com',
   }),
   quark('夸克网盘', 'pan.quark.cn', {'pan.quark.cn'}),
+  uc('UC 网盘', 'drive.uc.cn', {'drive.uc.cn'}),
   baidu('百度网盘', 'pan.baidu.com', {'pan.baidu.com', 'yun.baidu.com'});
 
   const CozyCloudProvider(this.label, this.host, this.shareHosts);
   final String label;
   final String host;
   final Set<String> shareHosts;
-
-  Uri get accountPage => Uri.https(host, this == baidu ? '/disk/main' : '/');
-
-  bool allowsWebNavigation(Uri uri) {
-    if (!_safeHttps(uri)) return false;
-    return switch (this) {
-      alipan => shareHosts.contains(uri.host),
-      quark =>
-        uri.host == 'quark.cn' ||
-            uri.host.endsWith('.quark.cn') ||
-            uri.host == 'account.uc.cn' ||
-            uri.host == 'api.open.uc.cn',
-      baidu =>
-        shareHosts.contains(uri.host) ||
-            uri.host == 'passport.baidu.com' ||
-            uri.host == 'wappass.baidu.com',
-    };
-  }
 }
 
 bool _safeHttps(Uri uri) =>
@@ -49,10 +32,16 @@ CozyCloudShare? parseCozyCloudShare(String text, {String code = ''}) {
       .firstOrNull;
   if (provider == null) return null;
 
-  final parts = input.pathSegments;
+  final parts = input.pathSegments.toList();
+  if (parts.isNotEmpty && parts.last.isEmpty) parts.removeLast();
   final query = input.queryParameters;
   final String id;
-  if (parts.length == 2 && parts.first == 's') {
+  if ((parts.length == 2 ||
+          (provider == CozyCloudProvider.alipan &&
+              parts.length == 4 &&
+              parts[2] == 'folder' &&
+              RegExp(r'^[A-Za-z0-9_-]+$').hasMatch(parts[3]))) &&
+      parts.first == 's') {
     id = parts[1];
   } else if (provider == CozyCloudProvider.baidu &&
       input.path == '/share/init' &&
@@ -62,7 +51,7 @@ CozyCloudShare? parseCozyCloudShare(String text, {String code = ''}) {
     return null;
   }
   if (!RegExp(r'^[A-Za-z0-9_-]{1,128}$').hasMatch(id)) return null;
-  final supplied = query['pwd'] ?? code;
+  final supplied = query['pwd'] ?? query['passcode'] ?? code;
   final password = RegExp(r'^[A-Za-z0-9]{4}$').hasMatch(supplied)
       ? supplied
       : '';
@@ -81,6 +70,7 @@ Future<(int, List<int>)> readCloudResponse(
   Uri uri, {
   Map<String, String> headers = const {},
   String? body,
+  void Function(List<String>)? onSetCookies,
   int limit = 512 * 1024,
   Duration timeout = const Duration(seconds: 15),
 }) async {
@@ -106,6 +96,9 @@ Future<(int, List<int>)> readCloudResponse(
     }
   } finally {
     unawaited(stream.cancel().catchError((Object _) {}));
+  }
+  if (response.statusCode == 200) {
+    onSetCookies?.call(response.headersSplitValues['set-cookie'] ?? const []);
   }
   return (response.statusCode, bytes);
 }

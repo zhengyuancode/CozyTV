@@ -21,6 +21,20 @@
             </BuildableReference>
          </BuildActionEntry>
       </BuildActionEntries>
+      <PostActions>
+         <ExecutionAction ActionType = "Xcode.IDEStandardExecutionActionsCore.ExecutionActionType.ShellScriptAction">
+            <ActionContent
+               title = "Sign local CozyTV release when configured"
+               scriptText = "if [ &quot;$CONFIGURATION&quot; = Release ] &amp;&amp; [ &quot;$ACTION&quot; = build ] &amp;&amp; [ &quot;${FLUTTER_TARGET##*/}&quot; = main.dart ]; then /usr/bin/env -i HOME=&quot;$HOME&quot; USER=&quot;$USER&quot; PATH=/usr/bin:/bin:/usr/sbin:/sbin &quot;$SRCROOT/../tool/sign_local_macos.sh&quot; &gt; &quot;$SRCROOT/../build/macos/local-signing.log&quot; 2&gt;&amp;1; fi">
+               <EnvironmentBuildable>
+                  <BuildableReference BuildableIdentifier = "primary"
+                     BlueprintIdentifier = "33CC10EC2044A3C60003C045"
+                     BuildableName = "CozyTV.app" BlueprintName = "Runner"
+                     ReferencedContainer = "container:Runner.xcodeproj"/>
+               </EnvironmentBuildable>
+            </ActionContent>
+         </ExecutionAction>
+      </PostActions>
    </BuildAction>
    <TestAction
       buildConfiguration = "Debug"

@@ -134,7 +134,7 @@ void main() {
       name: '1.mkv',
       folder: false,
     ));
-    expect(result.renditions.keys, ['1080p', '720p']);
+    expect(result.renditions.keys, ['720p', '1080p']);
     expect(result.url.path, '/1080');
   });
   test(

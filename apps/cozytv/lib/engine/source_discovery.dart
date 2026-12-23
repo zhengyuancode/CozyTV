@@ -8,9 +8,15 @@ import 'cloud_catalog.dart';
 import 'models.dart';
 import 'web_rules.dart';
 import 'source_checker.dart';
-import 'repositories.dart';
 
-export 'repositories.dart';
+const cozyCheckedRepository =
+    'https://raw.githubusercontent.com/WDXwang/maccms-source-checker/main/output/tvbox.json';
+
+const cozyApiRepository =
+    'https://raw.githubusercontent.com/vodtv/api/main/jingjian.json';
+
+const cozyDefaultRepository =
+    'https://raw.githubusercontent.com/qist/tvbox/master/jsm.json';
 
 String cozySourceIdentity(CozySource source) {
   final keys = source.api.queryParametersAll.keys.toList()..sort();
@@ -26,6 +32,63 @@ String cozySourceIdentity(CozySource source) {
     uri.removeFragment().toString(),
     if (source.type == 3) source.ext,
   ]);
+}
+
+Uri cozyRepositoryUri(String input) {
+  final uri = Uri.parse(input.trim());
+  if (uri.scheme != 'https' || uri.userInfo.isNotEmpty || uri.hasPort) {
+    throw const FormatException('请填写 GitHub 公开配置文件的 HTTPS 地址');
+  }
+  if (uri.host == 'raw.githubusercontent.com' && uri.pathSegments.length >= 4) {
+    return Uri(scheme: 'https', host: uri.host, pathSegments: uri.pathSegments);
+  }
+  final parts = uri.pathSegments;
+  if (uri.host == 'github.com' && parts.length >= 5 && parts[2] == 'blob') {
+    return Uri.https(
+      'raw.githubusercontent.com',
+      [parts[0], parts[1], ...parts.skip(3)].join('/'),
+    );
+  }
+  throw const FormatException(
+    '请使用 GitHub 文件页面或 raw.githubusercontent.com 文件地址',
+  );
+}
+
+const cozyCustomRepositoryLimit = 10;
+final cozyBuiltInRepositories = List<String>.unmodifiable({
+  cozyCheckedRepository,
+  cozyApiRepository,
+  cozyDefaultRepository,
+  ...cozyCatalogRepositories.map((url) => cozyRepositoryUri(url).toString()),
+});
+int get cozyRepositoryLimit =>
+    cozyBuiltInRepositories.length + cozyCustomRepositoryLimit;
+
+/// Old versions persisted a snapshot (sometimes only qist). Always resolve
+/// against the current defaults, even if the old snapshot was confirmed.
+List<String> cozyRepositories(List<String>? saved) {
+  final urls = cozyBuiltInRepositories.toSet();
+  for (final input in saved ?? const <String>[]) {
+    if (urls.length == cozyRepositoryLimit) break;
+    try {
+      urls.add(cozyRepositoryUri(input).toString());
+    } on FormatException {
+      // A malformed legacy entry must not prevent the other feeds from loading.
+    }
+  }
+  return urls.toList();
+}
+
+/// Round-robin prevents a large first repository exhausting the candidate
+/// budget before smaller ones have been considered.
+Iterable<T> cozyInterleave<T>(Iterable<Iterable<T>> groups) sync* {
+  final active = groups.map((g) => g.iterator).toList();
+  while (active.isNotEmpty) {
+    active.removeWhere((it) => !it.moveNext());
+    for (final it in active) {
+      yield it.current;
+    }
+  }
 }
 
 class CozyDiscoveryReport {
@@ -46,18 +109,8 @@ class CozyDiscoveryReport {
   }
 
   final messages = <String>[];
-  int repositories = 0;
-  final repositoryEntries = <String, int>{};
-  int tested = 0;
-  int timedOut = 0;
-  int unfinished = 0;
-
-  String get diagnostics {
-    final cloud = accepted.where((s) => s.isCloudCatalog).length;
-    return '仓库读取 ${repositoryEntries.length}/$repositories · 已检测 $tested · 超时 $timedOut · 未完成 $unfinished'
-        '\n通过抽检：普通源 ${accepted.length - cloud} · 网盘目录 $cloud';
-  }
-
+  final repositorySites = <String, int>{};
+  int get repositoriesRead => repositorySites.length;
   int candidates = 0;
   int duplicates = 0;
   int skipped = 0;
@@ -116,15 +169,14 @@ class CozySourceDiscovery {
   Future<Map<String, dynamic>> _fetch(Uri uri) async {
     try {
       return await _read(uri);
-    } on Exception catch (error) {
-      // GitHub Raw may return an upstream error or a non-JSON landing page.
-      // As in background maintenance, retry the same file via Contents.
-      final retry =
-          error is http.ClientException ||
-          error is TimeoutException ||
-          error is FormatException ||
-          (error is CozyHttpException && error.statusCode >= 500);
-      if (_closed || !retry) rethrow;
+    } on CozyHttpException {
+      if (_closed) rethrow;
+      return _read(_contentsApi(uri), rawApi: true);
+    } on http.ClientException {
+      if (_closed) rethrow;
+      return _read(_contentsApi(uri), rawApi: true);
+    } on TimeoutException {
+      if (_closed) rethrow;
       return _read(_contentsApi(uri), rawApi: true);
     }
   }
@@ -211,9 +263,9 @@ class CozySourceDiscovery {
         if (error == null)
           uri: (data['sites'] as List).whereType<Map>().take(500).toList(),
     };
-    report.repositories = urls.length;
     for (final entry in feeds.entries) {
-      report.repositoryEntries[entry.key.path] = entry.value.length;
+      report.repositorySites[entry.key.pathSegments.join('/')] =
+          entry.value.length;
     }
     final plan = report._plan = _catalog?.plan(feeds);
     final covered = <String>{};
@@ -221,88 +273,90 @@ class CozySourceDiscovery {
       candidates[cozySourceIdentity(source)] = source;
     }
     var scanned = 0;
-    for (final (configUri, data, error) in configs) {
-      if (_closed) break;
+    for (final (configUri, _, error) in configs) {
       if (error != null) {
         report.messages.add('${configUri.path}：获取失败，$error');
-        continue;
       }
-      for (final entry in (data['sites'] as List).take(500)) {
-        if ((plan == null ? scanned : candidates.length) >= maxCandidates) {
-          report.messages.add('候选达到 $maxCandidates 个上限，剩余条目未处理');
-          break;
+    }
+    final groups = configs
+        .where((c) => c.$3 == null)
+        .map(
+          (c) =>
+              (c.$2['sites'] as List).take(500).map((entry) => (c.$1, entry)),
+        );
+    for (final (configUri, entry) in cozyInterleave(groups)) {
+      if (_closed) break;
+      if ((plan == null ? scanned : candidates.length) >= maxCandidates) {
+        report.messages.add('候选达到 $maxCandidates 个上限，剩余条目未处理');
+        break;
+      }
+      scanned++;
+      try {
+        if (entry is! Map<String, dynamic>) {
+          throw const FormatException('站点不是 JSON 对象');
         }
-        scanned++;
-        try {
-          if (entry is! Map<String, dynamic>) {
-            throw const FormatException('站点不是 JSON 对象');
-          }
-          if (entry['searchable']?.toString() == '0') continue;
-          final raw =
-              cozyWebSource(entry, configUri) ?? CozySource.fromJson(entry);
-          final catalogSources = CozyCloudCatalog.fromTvbox(
-            entry,
-            configUri,
-          ).toList();
-          if (catalogSources.isNotEmpty) {
-            for (final source in catalogSources) {
-              final identity = cozySourceIdentity(source);
-              if (plan?.covers(source) == true) {
-                if (!covered.add(identity)) report.duplicates++;
-                continue;
-              }
-              final previous = candidates[identity];
-              if (previous != null) report.duplicates++;
-              candidates[identity] = previous == null
-                  ? source
-                  : previous.withDiscovery(
-                      origins: {
-                        ...previous.origins,
-                        ...source.origins,
-                      }.toList(),
-                    );
+        if (entry['searchable']?.toString() == '0') continue;
+        final raw =
+            cozyWebSource(entry, configUri) ?? CozySource.fromJson(entry);
+        final catalogSources = CozyCloudCatalog.fromTvbox(
+          entry,
+          configUri,
+        ).toList();
+        if (catalogSources.isNotEmpty) {
+          for (final source in catalogSources) {
+            final identity = cozySourceIdentity(source);
+            if (plan?.covers(source) == true) {
+              if (!covered.add(identity)) report.duplicates++;
+              continue;
             }
-            continue;
+            final previous = candidates[identity];
+            if (previous != null) report.duplicates++;
+            candidates[identity] = previous == null
+                ? source
+                : previous.withDiscovery(
+                    origins: {...previous.origins, ...source.origins}.toList(),
+                  );
           }
-          if (!raw.supportedType) {
-            report.skipped++;
-            report.notAdapted++;
-            report.messages.add('${raw.name}：待适配，${raw.unsupportedReason}');
-            continue;
-          }
-          if (raw.api.toString().isEmpty) {
-            throw const FormatException('接口地址为空');
-          }
-          final source = CozySource(
-            id: raw.id,
-            name: raw.name,
-            api: configUri.resolveUri(raw.api),
-            type: raw.type,
-            ext: raw.isDrpy ? configUri.resolve(raw.ext).toString() : raw.ext,
-            headers: raw.headers,
-            origins: [configUri.toString()],
-          );
-          if (!source.supported || source.api.host.isEmpty) {
-            throw const FormatException('接口地址无效');
-          }
-          final identity = cozySourceIdentity(source);
-          if (plan?.covers(source) == true) {
-            if (!covered.add(identity)) report.duplicates++;
-            continue;
-          }
-          final previous = candidates[identity];
-          if (previous != null) {
-            report.duplicates++;
-            candidates[identity] = previous.withDiscovery(
-              origins: {...previous.origins, ...source.origins}.toList(),
-            );
-          } else {
-            candidates[identity] = source;
-          }
-        } catch (e) {
-          report.skipped++;
-          report.messages.add('跳过无效站点：$e');
+          continue;
         }
+        if (!raw.supportedType) {
+          report.skipped++;
+          report.notAdapted++;
+          report.messages.add('${raw.name}：待适配，${raw.unsupportedReason}');
+          continue;
+        }
+        if (raw.api.toString().isEmpty) {
+          throw const FormatException('接口地址为空');
+        }
+        final source = CozySource(
+          id: raw.id,
+          name: raw.name,
+          api: configUri.resolveUri(raw.api),
+          type: raw.type,
+          ext: raw.isDrpy ? configUri.resolve(raw.ext).toString() : raw.ext,
+          headers: raw.headers,
+          origins: [configUri.toString()],
+        );
+        if (!source.supported || source.api.host.isEmpty) {
+          throw const FormatException('接口地址无效');
+        }
+        final identity = cozySourceIdentity(source);
+        if (plan?.covers(source) == true) {
+          if (!covered.add(identity)) report.duplicates++;
+          continue;
+        }
+        final previous = candidates[identity];
+        if (previous != null) {
+          report.duplicates++;
+          candidates[identity] = previous.withDiscovery(
+            origins: {...previous.origins, ...source.origins}.toList(),
+          );
+        } else {
+          candidates[identity] = source;
+        }
+      } catch (e) {
+        report.skipped++;
+        report.messages.add('跳过无效站点：$e');
       }
     }
     report.candidates = candidates.length + report.skipped + report.duplicates;
@@ -329,7 +383,6 @@ class CozySourceDiscovery {
     }
     if (finish.isCompleted) {
       final remaining = candidates.length - results.length;
-      report.unfinished = remaining;
       report.skipped += remaining;
       report.messages.add('提前结束，剩余 $remaining 个源未完成检测');
     }
@@ -338,8 +391,6 @@ class CozySourceDiscovery {
       final source = entry.value;
       final result = results[source];
       if (result == null) continue;
-      report.tested++;
-      if (result.timedOut) report.timedOut++;
       final managed = plan?.manages(source) == true;
       if (managed) report._managedChecks.add(result);
       if (result.status == CozySourceStatus.reachable) {

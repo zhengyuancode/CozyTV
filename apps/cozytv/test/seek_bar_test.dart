@@ -20,8 +20,18 @@ class _Backend extends PlatformPlayer {
     calls.add(duration);
   }
 
-  void buffer(Duration value) => bufferController.add(value);
-  void error() => errorController.add('connection interrupted');
+  void buffer(Duration value) {
+    state = state.copyWith(buffer: value);
+    bufferController.add(value);
+  }
+
+  void duration(Duration value) {
+    state = state.copyWith(duration: value);
+    durationController.add(value);
+  }
+
+  void error([String message = 'connection interrupted']) =>
+      errorController.add(message);
   void position(Duration value) {
     state = state.copyWith(position: value);
     positionController.add(value);
@@ -29,6 +39,67 @@ class _Backend extends PlatformPlayer {
 }
 
 void main() {
+  testWidgets(
+    'timeline uses absolute buffer end during pause and resets on seek and media changes',
+    (tester) async {
+      final backend = _Backend();
+      final player = Player(platformPlayer: backend);
+      addTearDown(player.dispose);
+      backend.position(const Duration(seconds: 10));
+      backend.buffer(const Duration(seconds: 22));
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(body: CozySeekBar(player: player)),
+        ),
+      );
+      Slider slider() => tester.widget<Slider>(find.byType(Slider));
+      expect(slider().value, .10);
+      expect(slider().secondaryTrackValue, .22);
+      expect(backend.state.playing, false);
+      backend.buffer(const Duration(seconds: 48));
+      await tester.pumpAndSettle();
+      expect(slider().value, .10);
+      expect(slider().secondaryTrackValue, .48);
+      backend.position(const Duration(seconds: 65));
+      await tester.pumpAndSettle();
+      expect(slider().secondaryTrackValue, isNull);
+      backend.buffer(const Duration(seconds: 105));
+      await tester.pumpAndSettle();
+      expect(slider().secondaryTrackValue, 1);
+      backend.duration(Duration.zero);
+      backend.buffer(Duration.zero);
+      backend.position(Duration.zero);
+      await tester.pumpAndSettle();
+      expect(slider().secondaryTrackValue, isNull);
+      expect(slider().onChanged, isNull);
+      backend.duration(const Duration(seconds: 200));
+      backend.buffer(const Duration(seconds: 10));
+      await tester.pumpAndSettle();
+      expect(slider().secondaryTrackValue, .05);
+    },
+  );
+
+  testWidgets('412 during seek allows reconnect at the requested position', (
+    tester,
+  ) async {
+    final backend = _Backend();
+    late final CozyPlayer player;
+    final targets = <Duration>[];
+    player = CozyPlayer(
+      platformPlayer: backend,
+      onFailure: (error) {
+        if (quarkMediaExpired(error)) targets.add(player.retryPosition);
+      },
+    );
+    addTearDown(player.dispose);
+    await player.seek(const Duration(seconds: 74));
+    backend.error('HTTP error 412 Precondition Failed');
+    await tester.pump();
+    expect(targets, [const Duration(seconds: 74)]);
+    expect(quarkMediaExpired('HTTP 412'), isTrue);
+    expect(quarkMediaExpired('接口代码 1412'), isFalse);
+  });
+
   testWidgets(
     'moving the mouse reveals a draggable slider on a fullscreen route without Scaffold',
     (tester) async {
@@ -66,11 +137,16 @@ void main() {
       await tester.tap(find.text('全屏'));
       await tester.pumpAndSettle();
       expect(find.byType(Slider), findsNothing);
+      backend.buffer(const Duration(seconds: 70));
       final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
       await mouse.addPointer(location: const Offset(1, 1));
       await mouse.moveTo(const Offset(400, 300));
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
+      expect(
+        tester.widget<Slider>(find.byType(Slider)).secondaryTrackValue,
+        .70,
+      );
       final center = tester.getCenter(find.byType(Slider));
       await mouse.down(center);
       await mouse.moveBy(const Offset(120, 0));
@@ -100,7 +176,9 @@ void main() {
     for (var index = 0; index < 10; index++) {
       await gesture.moveBy(const Offset(20, 0));
       backend.position(Duration(seconds: index));
+      backend.buffer(const Duration(seconds: 99));
       await tester.pump(const Duration(milliseconds: 33));
+      expect(tester.widget<Slider>(slider).secondaryTrackValue, isNull);
       expect(backend.calls, isEmpty);
     }
     await gesture.up();

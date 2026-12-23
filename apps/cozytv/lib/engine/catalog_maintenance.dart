@@ -79,10 +79,9 @@ extension _Maintenance on CozyCloudCatalog {
         '${entry.adapter.toLowerCase()}:${entry.key}':
             CozyCloudCatalog.sources[i].id,
     };
-    final entries = [
-      for (final repo in repos)
-        for (final entry in repo.sites) (repo, entry),
-    ];
+    final entries = cozyInterleave(
+      repos.map((repo) => repo.sites.map((entry) => (repo, entry))),
+    ).toList();
     // A large collection feed must not crowd out directories from later feeds.
     bool directory(Map e) =>
         e['api'].toString().toLowerCase().startsWith('csp_');

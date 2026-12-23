@@ -6,10 +6,6 @@ import 'package:http/http.dart' as http;
 import 'models.dart';
 import 'cloud_index.dart';
 import 'qr_login.dart';
-import 'media_probe.dart';
-import 'cloud_transfer.dart';
-
-part 'ali_drive.dart';
 
 class AliShare {
   const AliShare(this.id, this.code);
@@ -77,7 +73,6 @@ class CozyAliShareClient {
   bool _restored = false;
   String? _refreshToken;
   String? _accessToken;
-  String? _driveId;
   DateTime? _expires;
   bool get signedIn => _refreshToken != null;
   final _shareTokens = <String, String>{};
@@ -200,7 +195,6 @@ class CozyAliShareClient {
     _refreshToken = token;
     _restored = true;
     _accessToken = null;
-    _driveId = null;
     _expires = null;
     _shareTokens.clear();
   }
@@ -239,11 +233,6 @@ class CozyAliShareClient {
       _refreshToken = rotated;
     }
     _accessToken = token;
-    final resource = data['resource_drive_id'];
-    final drive = resource is String && resource.isNotEmpty && resource != '0'
-        ? resource
-        : data['default_drive_id'];
-    _driveId = drive?.toString();
     _expires = DateTime.now().add(
       Duration(seconds: ((data['expires_in'] as num?)?.toInt() ?? 1800) - 60),
     );
@@ -330,101 +319,7 @@ class CozyAliShareClient {
     return (files: files, next: data['next_marker'] as String? ?? '');
   }
 
-  Future<TemporaryDrive> accountDrive() => _accountDrive();
-  Future<_AliDrive> _accountDrive() async {
-    final token = await _access();
-    return _AliDrive(this, token, driveId(_driveId));
-  }
-
-  Future<void> _probeFile(Uri uri) async {
-    final probe = CozyMediaProbe(client: _client);
-    try {
-      await probe.check(
-        CozyPlayback(uri, headers: _aliHeaders),
-        allowsAddress: (url) => _aliMedia(url.toString()) != null,
-        requireFileRange: true,
-      );
-    } finally {
-      probe.close();
-    }
-  }
-
-  Future<CozyPlayback> playback(
-    AliShare share,
-    AliShareFile file, {
-    CloudTransfers? transfers,
-  }) async {
-    if (file.folder) throw StateError('请选择视频文件');
-    if (transfers == null) return _direct(share, file);
-    var canSave = true;
-    try {
-      final media = await _direct(share, file);
-      await _probeFile(media.url);
-      await transfers.release();
-      return media;
-    } on AliLoginRequired {
-      rethrow;
-    } on AliShareUnavailable {
-      rethrow;
-    } on _AliApiFailure catch (e) {
-      if (e.isExpiredSession) throw const AliLoginRequired();
-      canSave = e.status < 500 && e.status != 429;
-    } on TimeoutException {
-      canSave = false;
-    } on CozyMediaConnectionFailure {
-      canSave = false;
-    } on http.ClientException {
-      canSave = false;
-    } on StateError {
-      // The share did not supply a usable original.
-    } on FormatException {
-      // The URL was not a seekable video.
-    }
-    if (canSave) {
-      try {
-        final drive = await _accountDrive();
-        final saved = await transfers.resolve(
-          drive: drive,
-          share: share.id,
-          file: file.id,
-          name: file.name,
-          save: (folder) => drive.copy(folder, share, file),
-          play: drive.play,
-        );
-        if (saved != null) return saved;
-      } on AliLoginRequired {
-        rethrow;
-      } catch (_) {
-        // A storage or copy error must not prevent a share preview.
-      }
-    }
-    await transfers.release();
-    return preview(share, file);
-  }
-
-  Future<CozyPlayback> preview(AliShare share, AliShareFile file) async {
-    final data = await _readShare(
-      share,
-      '/v2/file/get_share_link_video_preview_play_info',
-      {
-        'file_id': file.id,
-        'category': 'live_transcoding',
-        'get_preview_url': true,
-        'template_id': '',
-      },
-      authorization: await _access(),
-    );
-    final choices = _aliStreams(data);
-    if (choices.isEmpty) throw StateError('阿里云盘未提供可用的原文件或分享预览');
-    return CozyPlayback(
-      choices.values.first,
-      headers: _aliHeaders,
-      kind: CozyPlaybackKind.sharePreview,
-      renditions: choices,
-    );
-  }
-
-  Future<CozyPlayback> _direct(AliShare share, AliShareFile file) async {
+  Future<CozyPlayback> playback(AliShare share, AliShareFile file) async {
     if (file.folder) throw StateError('请选择视频文件');
     final token = await _access();
     Map<String, dynamic> data;

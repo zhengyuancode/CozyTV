@@ -11,13 +11,28 @@ import 'cozy_engine.dart';
 import 'models.dart';
 import 'web_rules.dart';
 import 'source_checker.dart';
-import 'repositories.dart';
-import 'source_discovery.dart' show cozySourceIdentity;
+import 'source_discovery.dart'
+    show
+        cozyInterleave,
+        cozyRepositoryLimit,
+        cozySourceIdentity,
+        cozyRepositoryUri,
+        cozyCheckedRepository,
+        cozyApiRepository;
 import 'title_match.dart';
 
-export 'repositories.dart' show cozyCatalogRepository, cozyCatalogRepositories;
-
 part 'catalog_maintenance.dart';
+
+const cozyCatalogRepository =
+    'https://github.com/ggllq656819/tvbox_source/blob/master/dianshi.json';
+
+const cozyCatalogRepositories = [
+  cozyCatalogRepository,
+  cozyCheckedRepository,
+  'https://github.com/qist/tvbox/blob/master/jsm.json',
+  cozyApiRepository,
+  'https://github.com/cyao2q/files/blob/master/xs.json',
+];
 
 const _catalogs = [
   (
@@ -309,15 +324,11 @@ class CozyCloudCatalog {
 
   Future<List<CozyCatalogUpdate>> update({
     void Function()? onVerified,
-    Iterable<String>? repositories,
+    Iterable<String> repositories = cozyCatalogRepositories,
   }) {
     final generation = _generation;
-    return _updating ??=
-        _update(
-          onVerified,
-          repositories ?? cozyCatalogRepositories,
-          generation,
-        ).whenComplete(() {
+    return _updating ??= _update(onVerified, repositories, generation)
+        .whenComplete(() {
           if (_generation == generation) _updating = null;
         });
   }
@@ -409,10 +420,9 @@ class CozyCloudCatalog {
     if (uri == null || (!_isDetail(uri) && !_isPomoDetail(uri))) return [];
     final document = html.parse(await _read(uri));
     final shares = <Uri, CozyCloudShare>{};
-    const supported = {CozyCloudProvider.alipan, CozyCloudProvider.quark};
     void add(String address, [String code = '']) {
       final share = parseCozyCloudShare(address, code: code);
-      if (share != null && supported.contains(share.provider)) {
+      if (share != null) {
         final identity = Uri.https(share.url.host, share.url.path);
         final existing = shares[identity];
         if (existing == null ||
@@ -423,7 +433,7 @@ class CozyCloudCatalog {
     }
 
     void collect(String part, String fallback) {
-      final text = part.replaceAll(r'\/', '/');
+      final text = part.replaceAll(r'\/', '/').replaceAll(r'\u0026', '&');
       final matches = _shareLink.allMatches(text).toList();
       for (var i = 0; i < matches.length; i++) {
         final match = matches[i];
@@ -467,7 +477,16 @@ class CozyCloudCatalog {
         collect(part, '');
       }
     }
-    return shares.values.take(20).toList();
+    // Some catalogs list dozens of mirrors for just one provider. Preserve
+    // the first option for each provider before filling the remaining rows.
+    final first = <CozyCloudProvider, CozyCloudShare>{};
+    for (final share in shares.values) {
+      first.putIfAbsent(share.provider, () => share);
+    }
+    return [
+      ...first.values,
+      ...shares.values.where((share) => first[share.provider] != share),
+    ].take(20).toList();
   }
 
   Future<http.Client> _transport() async {
@@ -512,7 +531,8 @@ class CozyCloudCatalog {
 }
 
 final _shareLink = RegExp(
-  r'https://(?:(?:www\.)?(?:alipan|aliyundrive)\.com|pan\.quark\.cn)/s/[A-Za-z0-9_-]+(?:\?pwd=[A-Za-z0-9]{4})?',
+  r'https://(?:(?:(?:www\.)?(?:alipan|aliyundrive)\.com|pan\.quark\.cn|drive\.uc\.cn|(?:pan|yun)\.baidu\.com)/s/[A-Za-z0-9_-]+/?|(?:pan|yun)\.baidu\.com/share/init\?surl=[A-Za-z0-9_-]+)(?:[?&][A-Za-z0-9_%.-]+=[A-Za-z0-9_%.-]*)*',
+  caseSensitive: false,
 );
 final _pwd = RegExp(
   r'^\s*[，,；;：:）)】\]]*\s*(?:提取码|访问码|密码)\s*[:：]?\s*([A-Za-z0-9]{4})\b',

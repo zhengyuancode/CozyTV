@@ -4,7 +4,6 @@ import 'dart:io';
 
 import 'package:http/http.dart' as http;
 
-import 'hls_breaks.dart';
 import 'media_probe.dart';
 import 'models.dart';
 
@@ -12,11 +11,9 @@ class CozyPreparedPlayback {
   CozyPreparedPlayback(
     this.media, {
     this.directory,
-    this.breaks = CozyBreaks.empty,
     this.fallbackBitrate,
     this.qualities = const [],
   });
-  final CozyBreaks breaks;
   final int? fallbackBitrate;
   final CozyPlayback media;
   final Directory? directory;
@@ -33,10 +30,9 @@ class CozyPreparedPlayback {
 /// changes, unrelated mirror guesses or external service. Keep a temporary VOD
 /// manifest only; media segments stream directly from the original publisher.
 class CozyHlsPreparer {
-  CozyHlsPreparer({http.Client? client, this.readBreaks = false})
+  CozyHlsPreparer({http.Client? client})
     : _client = client ?? http.Client(),
       _ownsClient = client == null;
-  final bool readBreaks;
   final http.Client _client;
   final bool _ownsClient;
   late final _probe = CozyMediaProbe(client: _client);
@@ -46,6 +42,7 @@ class CozyHlsPreparer {
     CozyPlayback media, {
     Duration timeout = const Duration(seconds: 15),
     int? bitrate,
+    bool Function(Uri)? allowsAddress,
     void Function(int)? onBytes,
     void Function(List<CozyHlsQuality>)? onQualities,
   }) async {
@@ -54,6 +51,7 @@ class CozyHlsPreparer {
     try {
       return await _prepare(
         media,
+        allowsAddress: allowsAddress,
         timeout: timeout,
         onBytes: onBytes,
         bitrate: bitrate,
@@ -76,6 +74,7 @@ class CozyHlsPreparer {
       final fallback = rates[rates.length - 2];
       final result = await _prepare(
         media,
+        allowsAddress: allowsAddress,
         timeout: timeout - elapsed.elapsed,
         onBytes: onBytes,
         bitrate: fallback,
@@ -83,7 +82,6 @@ class CozyHlsPreparer {
       return CozyPreparedPlayback(
         result.media,
         directory: result.directory,
-        breaks: result.breaks,
         qualities: result.qualities,
         fallbackBitrate: fallback,
       );
@@ -94,6 +92,7 @@ class CozyHlsPreparer {
     CozyPlayback media, {
     required Duration timeout,
     int? bitrate,
+    bool Function(Uri)? allowsAddress,
     void Function(int)? onBytes,
     void Function(List<CozyHlsQuality>)? onQualities,
   }) async {
@@ -106,15 +105,12 @@ class CozyHlsPreparer {
 
     var available = const <CozyHlsQuality>[];
     var resolved = media;
-    var breaks = CozyBreaks.empty;
     try {
       final qualities = await _probe.check(
         media,
+        allowsAddress: allowsAddress,
         timeout: remaining(),
         onBytes: onBytes,
-        onPlaylist: readBreaks
-            ? (text) => breaks = CozyBreaks.parse(text)
-            : null,
         onResolved: media.kind == CozyPlaybackKind.stream
             ? (item) => resolved = item
             : null,
@@ -124,12 +120,9 @@ class CozyHlsPreparer {
           onQualities?.call(options);
         },
       );
-      return CozyPreparedPlayback(
-        resolved,
-        qualities: qualities,
-        breaks: breaks,
-      );
+      return CozyPreparedPlayback(resolved, qualities: qualities);
     } on CozyMediaConnectionFailure catch (failure) {
+      if (allowsAddress != null) rethrow;
       final manifest = failure.manifest;
       final failed = failure.resource;
       if (manifest == null || !canMirrorHlsHost(manifest, failed)) rethrow;
@@ -174,11 +167,12 @@ class CozyHlsPreparer {
               danmaku: media.danmaku,
               inlineDanmaku: media.inlineDanmaku,
               kind: media.kind,
-              previewReason: media.previewReason,
+              sourceDuration: media.sourceDuration,
+              originalIssue: media.originalIssue,
+              originalIssueCode: media.originalIssueCode,
             ),
             directory: directory,
             qualities: available,
-            breaks: readBreaks ? CozyBreaks.parse(playlist) : CozyBreaks.empty,
           );
         } catch (_) {
           await directory.delete(recursive: true);

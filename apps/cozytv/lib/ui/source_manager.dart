@@ -6,7 +6,6 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../engine/cozy_engine.dart';
 import '../engine/cloud_catalog.dart';
 import '../engine/models.dart';
-import 'repository_settings.dart';
 import 'source_check_dialog.dart';
 import 'source_discovery_dialog.dart';
 import '../engine/source_discovery.dart';
@@ -34,6 +33,7 @@ class _CozySourceManagerState extends State<CozySourceManager> {
   CozySource? _selected;
   bool _hasCleanupBackup = false;
   bool _hasDiscoveryReport = false;
+  List<String> _repositories = cozyRepositories(null);
   bool _busy = true;
   @override
   void initState() {
@@ -45,6 +45,9 @@ class _CozySourceManagerState extends State<CozySourceManager> {
     try {
       final prefs = await SharedPreferences.getInstance();
       final saved = prefs.getString('cozytv.sources');
+      _repositories = cozyRepositories(
+        prefs.getStringList('cozytv.repositories'),
+      );
       _hasCleanupBackup = prefs.containsKey('cozytv.cleanupBackup');
       _hasDiscoveryReport = prefs.containsKey('cozytv.discoveryReport');
       if (!mounted) return;
@@ -387,7 +390,33 @@ class _CozySourceManagerState extends State<CozySourceManager> {
     }
   }
 
-  Future<void> _discover({bool edit = false}) async {
+  Future<void> _editRepositories() async {
+    if (_busy) return;
+    final custom = await showDialog<List<String>>(
+      context: context,
+      builder: (_) => RepositoryConfigDialog(
+        initial: _repositories.skip(cozyBuiltInRepositories.length).toList(),
+      ),
+    );
+    if (!mounted || custom == null) return;
+    final next = cozyRepositories(custom);
+    setState(() => _busy = true);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (!await prefs.setStringList('cozytv.repositories', next)) {
+        throw StateError('仓库清单保存失败');
+      }
+      if (!mounted) return;
+      _repositories = next;
+      _message('已保存，共 ${next.length} 个仓库。点击「发现并导入可用源」可立即检查。');
+    } catch (e) {
+      _message('保存仓库失败：$e');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _discover() async {
     if (_busy) return;
     setState(() => _busy = true);
     final before = List<CozySource>.of(_sources);
@@ -395,22 +424,7 @@ class _CozySourceManagerState extends State<CozySourceManager> {
     try {
       final prefs = await SharedPreferences.getInstance();
       if (!mounted) return;
-      final saved = RepositorySettings.read(prefs);
-      final prompt = edit || !saved.confirmed || saved.active.isEmpty;
-      if (prompt) setState(() => _busy = false);
-      final settings = prompt
-          ? await showDialog<RepositorySettings>(
-              context: context,
-              builder: (_) => RepositoryConfigDialog(initial: saved, edit: edit),
-            )
-          : saved;
-      if (settings == null || !mounted) return;
-      if (prompt) setState(() => _busy = true);
-      if (edit) {
-        await settings.save(prefs);
-        _message('已保存仓库配置');
-        return;
-      }
+      final repositories = _repositories.map(cozyRepositoryUri).toList();
       final discovery =
           widget.discoveryFactory?.call() ??
           CozySourceDiscovery(catalog: widget.cloudCatalog);
@@ -419,7 +433,7 @@ class _CozySourceManagerState extends State<CozySourceManager> {
         barrierDismissible: false,
         builder: (_) => SourceDiscoveryDialog(
           discovery: discovery,
-          repositories: settings.active,
+          repositories: repositories,
         ),
       );
       if (!mounted) return;
@@ -427,7 +441,11 @@ class _CozySourceManagerState extends State<CozySourceManager> {
         _message('发现已取消，未导入任何源');
         return;
       }
-      if (prompt) await settings.save(prefs);
+      // Only persist the upgraded snapshot after the user accepts this run.
+      // Both paths also resolve missing built-ins on read.
+      if (!await prefs.setStringList('cozytv.repositories', _repositories)) {
+        _message('未能保存仓库清单，本次仍按完整清单导入');
+      }
       if (!mounted) return;
       final countBefore = _configured.length;
       final merged = mergeDiscoveredSources(before, report.localAccepted);
@@ -473,12 +491,12 @@ class _CozySourceManagerState extends State<CozySourceManager> {
         'time': DateTime.now().toUtc().toIso8601String(),
         'summary':
             '候选 ${report.candidates} · 通过 ${report.accepted.length} · 新增 $added · 重复 ${report.duplicates} · 跳过 ${report.skipped}',
+        'repositorySites': report.repositorySites,
+        'repositoriesRead': report.repositoriesRead,
+        'repositoriesTotal': repositories.length,
         'adapterVersion': 'unified-1',
         'notAdapted': report.notAdapted,
-        'diagnostics': report.diagnostics,
         'messages': [
-          for (final entry in report.repositoryEntries.entries)
-            '${entry.key} · 读取 ${entry.value} 条配置',
           for (final update in updates)
             if (const {
               '已更新目录地址',
@@ -524,22 +542,44 @@ class _CozySourceManagerState extends State<CozySourceManager> {
           width: 560,
           height: 380,
           child: ListView(
+            padding: EdgeInsets.zero,
             children: [
+              if (record['repositoriesTotal'] != null)
+                Text(
+                  '仓库读取成功 ${record['repositoriesRead']} / ${record['repositoriesTotal']}',
+                ),
               Text('${record['summary']}'),
-              if (record['diagnostics'] case final String diagnostics)
-                Text(diagnostics),
               Text(
                 record['time'] == null
                     ? '检测时间未记录'
                     : '检测时间：${DateTime.tryParse(record['time'].toString())?.toLocal() ?? record['time']}',
               ),
+              const Text('已合并重复接口和目录镜像。打开需要网盘的影片时才会提示登录。'),
               if (record['adapterVersion'] != 'unified-1')
                 const Text('这是较早版本保存的报告，请重新执行“发现并导入可用源”。'),
               if (record['notAdapted'] != null)
                 Text('其中 ${record['notAdapted']} 个候选需要继续适配。'),
               const SizedBox(height: 8),
-              const Text('已合并重复接口和目录镜像。抽检未验证解码播放，新增数量取决于本机已有配置。'),
-              const Divider(),
+              const Text('仅表示抽样可访问，未验证实际解码播放。'),
+              const SizedBox(height: 8),
+              if (record['repositorySites'] case final Map sites
+                  when sites.isNotEmpty)
+                ExpansionTile(
+                  tilePadding: EdgeInsets.zero,
+                  title: const Text('查看仓库明细'),
+                  children: [
+                    for (final item in sites.entries)
+                      ListTile(
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                        title: Text('${item.key}'.split('/').take(2).join('/')),
+                        subtitle: Text(
+                          '${item.key}'.split('/').skip(2).join('/'),
+                        ),
+                        trailing: Text('${item.value} 条候选'),
+                      ),
+                  ],
+                ),
               for (final message in record['messages'] as List)
                 ListTile(title: Text('$message')),
             ],
@@ -633,7 +673,11 @@ class _CozySourceManagerState extends State<CozySourceManager> {
                     style: Theme.of(context).textTheme.headlineSmall,
                   ),
                   const SizedBox(height: 8),
-                  const Text('一次检测、更新并导入可用源。搜索时使用全部已启用的源，需要网盘时再登录。'),
+                  Text(
+                    '检查 ${cozyBuiltInRepositories.length} 个内置仓库${_repositories.length > cozyBuiltInRepositories.length ? "和 ${_repositories.length - cozyBuiltInRepositories.length} 个自定义仓库" : ""}，更新已有目录，去重后导入通过检测的新源。',
+                  ),
+                  const SizedBox(height: 4),
+                  const Text('手动发现会运行受支持的源脚本。搜索使用全部已启用的源，需要网盘时再登录。'),
                   const SizedBox(height: 16),
                   Wrap(
                     spacing: 12,
@@ -661,8 +705,8 @@ class _CozySourceManagerState extends State<CozySourceManager> {
                         label: const Text('检测并清理'),
                       ),
                       TextButton(
-                        onPressed: _busy ? null : () => _discover(edit: true),
-                        child: const Text('仓库配置'),
+                        onPressed: _busy ? null : _editRepositories,
+                        child: const Text('高级设置'),
                       ),
                       if (_hasCleanupBackup)
                         TextButton(
@@ -683,7 +727,7 @@ class _CozySourceManagerState extends State<CozySourceManager> {
                       title: const Text('自动检查并添加可用源'),
                       subtitle: Text(
                         catalog.checkedAt == null
-                            ? '每隔 24 小时首次搜索时检查，脚本需手动导入'
+                            ? '每隔 24 小时首次搜索时检查同一批仓库，后台不运行脚本'
                             : '最近检查 ${MaterialLocalizations.of(context).formatShortDate(catalog.checkedAt!.toLocal())} ${TimeOfDay.fromDateTime(catalog.checkedAt!.toLocal()).format(context)}',
                       ),
                       value: catalog.automatic,

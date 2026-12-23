@@ -11,6 +11,12 @@ import 'package:http/testing.dart';
 import 'package:material_ui/material_ui.dart';
 
 void main() {
+  test('average original rate scales with playback speed and ignores unknown durations', () {
+    expect(cozyOriginalRate(6000000, const Duration(seconds: 10), 1.5), 900000);
+    expect(cozyOriginalRate(6000000, Duration.zero, 1), isNull);
+    expect(cozyOriginalRate(null, const Duration(seconds: 10), 1), isNull);
+  });
+
   testWidgets('speed updates only while the spinner is mounted', (
     tester,
   ) async {

@@ -407,6 +407,32 @@ void main() {
     expect(restored.searchSources([previous]), hasLength(2));
   });
 
+  test('custom repositories survive upgrades and the former defaults gain the fifth feed', () {
+    final defaults = cozyRepositories(null);
+    expect(defaults, hasLength(5));
+    expect(cozyRepositories(defaults.take(4).toList()), defaults);
+    final custom = [
+      'https://raw.githubusercontent.com/user/repo/main/custom.json',
+    ];
+    expect(cozyRepositories(custom), [...defaults, ...custom]);
+    expect(cozyRepositories([cozyDefaultRepository]), defaults);
+    expect(
+      cozyRepositories([
+        'https://github.com/qist/tvbox/blob/master/jsm.json',
+        ...custom,
+        ...custom,
+        'bad',
+      ]),
+      [...defaults, ...custom],
+    );
+    expect(cozyRepositories([]), defaults);
+    final many = List.generate(
+      10,
+      (i) => 'https://raw.githubusercontent.com/example/repo/main/$i.json',
+    );
+    expect(cozyRepositories(many), [...defaults, ...many]);
+  });
+
   test(
     'a cancelled background update cannot overwrite a foreground import',
     () async {

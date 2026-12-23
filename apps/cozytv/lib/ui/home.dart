@@ -6,6 +6,8 @@ import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../engine/cozy_engine.dart';
+import '../engine/room_source.dart';
+import '../engine/watch_room.dart';
 import '../engine/ali_share.dart';
 import '../engine/cloud_catalog.dart';
 import '../engine/cloud_index.dart';
@@ -15,14 +17,20 @@ import '../engine/global_search.dart';
 import '../engine/title_match.dart';
 import '../engine/models.dart';
 import '../engine/source_discovery.dart';
-import 'repository_settings.dart';
 import 'source_manager.dart';
 import 'ali_share_page.dart';
 import 'quark_account.dart';
+import 'drive_account.dart';
 import 'system_proxy.dart';
 import 'cloud_catalog_page.dart';
 import 'watch.dart';
+import 'room_panel.dart';
+import 'room_playback.dart';
 import 'network_image.dart';
+import 'search_suggestions.dart';
+
+typedef _SearchKey = (CozySource, String, String);
+typedef _SearchGroup = MapEntry<_SearchKey, List<CozySearchHit>>;
 
 class CozyHome extends StatefulWidget {
   const CozyHome({
@@ -33,7 +41,9 @@ class CozyHome extends StatefulWidget {
     this.drive,
     this.cloudCatalog,
     this.cloudPosters,
+    this.roomLinks,
   });
+  final Stream<String>? roomLinks;
   final CozyEngine? engine;
   final CozySourceDiscovery Function()? discoveryFactory;
   final CozyRecommendations? recommendations;
@@ -76,6 +86,8 @@ class _CozyHomeState extends State<CozyHome> {
   late final Future<SharedPreferences> _historyReady;
   Future<void> _historyWrites = Future.value();
   static const _historyKey = 'cozytv.searchHistory';
+  static const _suggestKey = 'cozytv.doubanSuggestions';
+  bool _onlineSuggestions = false;
   List<String> _history = [];
   List<CozySource> _sources = [];
   CozySearchRun? _searchRun;
@@ -84,27 +96,79 @@ class _CozyHomeState extends State<CozyHome> {
   bool _loading = true;
   bool _managing = false;
   bool _showOtherResults = false;
+  bool _preferCloudResults = false;
   final _unavailableShares = <String>{};
   int _request = 0;
   int _recommendationRequest = 0;
   int _requestedPage = 1;
 
+  StreamSubscription<String>? _roomLinks;
+
+  Future<VoidCallback?> _roomLookup(
+    RoomFrame frame,
+    bool Function() active,
+  ) async {
+    final generation = watchRoom.generation;
+    final target = frame.target;
+    if (target == null) return null;
+    await _sourcesReady;
+    await _catalogReady;
+    if (!mounted || !active()) return null;
+    final selection = await findRoomSelection(
+      sources: _catalog.configuredSources(_sources).where(_catalog.enabled),
+      engineFor: (source) => _catalog.engineFor(source, _engine),
+      title: frame.title,
+      target: target,
+      active: active,
+    );
+    if (selection == null) return null;
+    return () {
+      if (!mounted ||
+          watchRoom.generation != generation ||
+          !watchRoom.connected ||
+          watchRoom.viewer != null ||
+          watchRoom.remote?.target != target) {
+        return;
+      }
+      _searchFocus.unfocus();
+      unawaited(
+        Navigator.of(context).push<bool>(
+          MaterialPageRoute(
+            builder: (_) => CozyWatch(
+              engine: _catalog.engineFor(selection.source, _engine),
+              source: selection.source,
+              video: selection.video,
+              roomLookup: _roomLookup,
+              roomStart: (
+                selection: selection,
+                generation: generation,
+                target: target,
+              ),
+            ),
+          ),
+        ),
+      );
+    };
+  }
+
   @override
   void initState() {
     super.initState();
+    _roomLinks = widget.roomLinks?.listen((link) {
+      if (!mounted || watchRoom.active || watchRoom.panelOpen) return;
+      unawaited(showWatchRoom(context, lookup: _roomLookup, external: link));
+    }, onError: (Object _) {});
     _sourcesReady = _restoreSources();
-    _catalogReady = SharedPreferences.getInstance().then((prefs) async {
-      try {
-        await RepositorySettings.migrate(prefs);
-      } catch (_) {
-        _message('仓库配置升级失败，原配置已保留');
-      }
+    _catalogReady = SharedPreferences.getInstance().then((prefs) {
       if (mounted) _catalog.restore(prefs.getString(_catalogKey));
       return prefs;
     });
     _historyReady = SharedPreferences.getInstance().then((prefs) {
       if (mounted) {
-        setState(() => _history = prefs.getStringList(_historyKey) ?? []);
+        setState(() {
+          _history = prefs.getStringList(_historyKey) ?? [];
+          _onlineSuggestions = prefs.getBool(_suggestKey) ?? true;
+        });
       }
       return prefs;
     });
@@ -294,6 +358,7 @@ class _CozyHomeState extends State<CozyHome> {
     setState(() {
       _searchRun = run;
       _showOtherResults = false;
+      _preferCloudResults = false;
     });
     run.start();
   }
@@ -374,6 +439,7 @@ class _CozyHomeState extends State<CozyHome> {
       context,
       MaterialPageRoute<bool>(
         builder: (route) => CozyWatch(
+          roomLookup: _roomLookup,
           engine: _catalog.engineFor(hit.source, _engine),
           source: hit.source,
           video: hit.video,
@@ -534,16 +600,14 @@ class _CozyHomeState extends State<CozyHome> {
     );
   }
 
-  Widget _searchCard(
-    (CozySource, String, String) key,
-    List<CozySearchHit> entries,
-  ) {
+  Widget _searchCard(_SearchGroup group) {
+    final entries = group.value;
     final first = entries.first;
     final poster = entries
         .map((hit) => hit.video.poster)
         .firstWhere((url) => url.trim().isNotEmpty, orElse: () => '');
     return _card(
-      key: ValueKey(key),
+      key: ValueKey(group.key),
       title: first.video.title,
       poster: poster,
       posterBadge: first.source.name,
@@ -588,8 +652,58 @@ class _CozyHomeState extends State<CozyHome> {
     },
   );
 
-  Widget _searchGrid(CozySearchRun run, List<CozySearchHit> hits) {
-    final groups = <(CozySource, String, String), List<CozySearchHit>>{};
+  Widget _searchControls(CozySearchRun run, {required bool compact}) => Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      if (run.running)
+        LinearProgressIndicator(
+          value: run.batchTotal == 0 ? null : run.completed / run.batchTotal,
+        ),
+      Wrap(
+        spacing: 12,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          if (!compact)
+            Text(
+              '全源搜索 · ${run.cancelled
+                  ? '已停止'
+                  : run.running
+                  ? '搜索中'
+                  : '已完成'} · ${run.completed}/${run.batchTotal} 次请求 · ${run.matchedHits.length} 条片名匹配${run.failures == 0 ? '' : ' · ${run.failures} 个失败'}',
+            ),
+          TextButton(onPressed: _searchDetails, child: const Text('搜索详情')),
+          if (run.running)
+            TextButton(onPressed: run.cancel, child: const Text('停止搜索')),
+          if (!run.running && !run.cancelled && run.failures > 0)
+            TextButton(onPressed: run.retryFailed, child: const Text('重试失败源')),
+          if (run.otherHits.isNotEmpty)
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                ChoiceChip(
+                  selected: !_showOtherResults,
+                  label: Text('片名匹配 (${run.matchedHits.length})'),
+                  onSelected: (_) => setState(() => _showOtherResults = false),
+                ),
+                ChoiceChip(
+                  selected: _showOtherResults,
+                  label: Text('其他返回 (${run.otherHits.length})'),
+                  onSelected: (_) => setState(() => _showOtherResults = true),
+                ),
+              ],
+            ),
+        ],
+      ),
+    ],
+  );
+
+  Widget _searchGrid(
+    CozySearchRun run,
+    List<CozySearchHit> hits, {
+    required bool keyboard,
+  }) {
+    final groups = <_SearchKey, List<CozySearchHit>>{};
     for (final hit in hits) {
       final title = cozyTitleKey(hit.video.title);
       final key = (
@@ -599,19 +713,104 @@ class _CozyHomeState extends State<CozyHome> {
       );
       groups.putIfAbsent(key, () => []).add(hit);
     }
-    final entries = groups.entries.toList();
-    return LayoutBuilder(
-      builder: (context, constraints) => GridView.builder(
-        key: ValueKey((run, _showOtherResults)),
-        gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-          crossAxisCount: (constraints.maxWidth / 144).floor().clamp(1, 8),
-          mainAxisExtent: 210,
-          mainAxisSpacing: 12,
-          crossAxisSpacing: 12,
+    final regular = <_SearchGroup>[];
+    final cloud = <_SearchGroup>[];
+    for (final group in groups.entries) {
+      final cloudOnly = group.value.every((hit) => hit.isCloud);
+      (cloudOnly ? cloud : regular).add(group);
+    }
+    final showCloud =
+        regular.isEmpty || (_preferCloudResults && cloud.isNotEmpty);
+    final entries = showCloud ? cloud : regular;
+    final tabs = Align(
+      alignment: Alignment.centerLeft,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 380),
+        child: SegmentedButton<bool>(
+          showSelectedIcon: false,
+          expandedInsets: EdgeInsets.zero,
+          segments: [
+            ButtonSegment(
+              value: false,
+              enabled: regular.isNotEmpty,
+              icon: const Icon(Icons.movie_outlined),
+              label: Text('普通源 (${regular.length})'),
+            ),
+            ButtonSegment(
+              value: true,
+              enabled: cloud.isNotEmpty,
+              icon: const Icon(Icons.cloud_outlined),
+              label: Text('网盘源 (${cloud.length})'),
+            ),
+          ],
+          selected: {showCloud},
+          onSelectionChanged: (selection) =>
+              setState(() => _preferCloudResults = selection.single),
         ),
-        itemCount: entries.length,
-        itemBuilder: (context, index) =>
-            _searchCard(entries[index].key, entries[index].value),
+      ),
+    );
+    return LayoutBuilder(
+      builder: (context, constraints) => CustomScrollView(
+        key: PageStorageKey((_request, _showOtherResults, showCloud)),
+        slivers: [
+          if (!keyboard)
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 8),
+                child: _searchControls(
+                  run,
+                  compact: constraints.maxHeight < 240,
+                ),
+              ),
+            ),
+          if (entries.isNotEmpty) ...[
+            PinnedHeaderSliver(
+              child: ColoredBox(
+                color: Theme.of(context).scaffoldBackgroundColor,
+                child: tabs,
+              ),
+            ),
+            SliverPadding(
+              padding: const EdgeInsets.only(top: 8),
+              sliver: SliverGrid.builder(
+                gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                  crossAxisCount: (constraints.maxWidth / 144).floor().clamp(
+                    1,
+                    8,
+                  ),
+                  mainAxisExtent: 210,
+                  mainAxisSpacing: 12,
+                  crossAxisSpacing: 12,
+                ),
+                itemCount: entries.length,
+                itemBuilder: (context, index) => _searchCard(entries[index]),
+              ),
+            ),
+          ],
+          if (!keyboard && run.hasMore && !run.cancelled)
+            SliverToBoxAdapter(
+              child: Center(
+                child: TextButton.icon(
+                  onPressed: run.running ? null : run.loadMore,
+                  icon: const Icon(Icons.expand_more),
+                  label: const Text('加载更多搜索结果'),
+                ),
+              ),
+            ),
+          if (entries.isEmpty)
+            SliverFillRemaining(
+              hasScrollBody: false,
+              child: Center(
+                child: Text(
+                  run.running
+                      ? '正在搜索，结果会陆续显示…'
+                      : _showOtherResults
+                      ? '没有其他返回结果'
+                      : '未找到完整片名匹配，可查看其他返回结果或继续加载更多',
+                ),
+              ),
+            ),
+        ],
       ),
     );
   }
@@ -634,11 +833,11 @@ class _CozyHomeState extends State<CozyHome> {
   Future<List<CozyCatalogUpdate>> _updateCatalog() async {
     final prefs = await _catalogReady;
     try {
-      final repositories = RepositorySettings.read(prefs).active;
-      if (repositories.isEmpty) return const [];
       return await _catalog.update(
         onVerified: _includeVerifiedSources,
-        repositories: repositories.map((uri) => uri.toString()),
+        repositories: cozyRepositories(
+          prefs.getStringList('cozytv.repositories'),
+        ),
       );
     } finally {
       await prefs.setString(_catalogKey, _catalog.snapshot);
@@ -660,21 +859,24 @@ class _CozyHomeState extends State<CozyHome> {
         appBar: AppBar(title: const Text('网盘账号')),
         body: ListView(
           children: [
-            for (final provider in const [
-              CozyCloudProvider.alipan,
-              CozyCloudProvider.quark,
-            ])
+            for (final provider in CozyCloudProvider.values)
               ListTile(
                 leading: const Icon(Icons.cloud_outlined),
                 title: Text(provider.label),
-                subtitle: Text(
-                  provider == CozyCloudProvider.alipan
-                      ? '在 CozyTV 管理授权'
-                      : '在 CozyTV 扫码登录、退出或切换账号',
-                ),
-                onTap: provider == CozyCloudProvider.alipan
-                    ? _openAliShare
-                    : _openQuarkAccount,
+                subtitle: Text(switch (provider) {
+                  CozyCloudProvider.alipan => '在 CozyTV 管理授权',
+                  CozyCloudProvider.quark => '在 CozyTV 扫码登录、退出或切换账号',
+                  _ => '管理登录、自动转存和临时副本',
+                }),
+                onTap: switch (provider) {
+                  CozyCloudProvider.alipan => _openAliShare,
+                  CozyCloudProvider.quark => _openQuarkAccount,
+                  _ => () => Navigator.of(context).push<void>(
+                    MaterialPageRoute(
+                      builder: (_) => CozyDriveAccount(provider),
+                    ),
+                  ),
+                },
               ),
           ],
         ),
@@ -684,6 +886,8 @@ class _CozyHomeState extends State<CozyHome> {
 
   @override
   void dispose() {
+    unawaited(_roomLinks?.cancel());
+    if (watchRoom.active) watchRoom.end();
     ++_request;
     ++_recommendationRequest;
     _searchRun?.cancel();
@@ -701,71 +905,68 @@ class _CozyHomeState extends State<CozyHome> {
     focusNode: _searchFocus,
     canRequestFocus: false,
     skipTraversal: true,
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        TextField(
-          controller: _search,
-          textInputAction: TextInputAction.search,
-          onSubmitted: (_) => _submitSearch(),
-          onTapOutside: (_) => _searchFocus.unfocus(),
-          decoration: InputDecoration(
-            hintText: '搜索全部内容源',
-            border: const OutlineInputBorder(),
-            suffixIcon: IconButton(
-              onPressed: _submitSearch,
-              icon: const Icon(Icons.search),
-            ),
-          ),
+    child: TextField(
+      controller: _search,
+      textInputAction: TextInputAction.search,
+      onSubmitted: (_) => _submitSearch(),
+      onTapOutside: (_) => _searchFocus.unfocus(),
+      decoration: InputDecoration(
+        hintText: '搜索全部内容源',
+        border: const OutlineInputBorder(),
+        suffixIcon: IconButton(
+          onPressed: _submitSearch,
+          icon: const Icon(Icons.search),
         ),
-        ListenableBuilder(
-          listenable: _searchSuggestionChanges,
-          builder: (context, _) {
-            if (!_searchFocus.hasFocus) return const SizedBox.shrink();
-            final prefix = _search.text.trim().toLowerCase();
-            final matches = _history
-                .where((term) => term.toLowerCase().startsWith(prefix))
-                .toList();
-            if (matches.isEmpty) return const SizedBox.shrink();
-            return TextFieldTapRegion(
-              child: Card(
-                margin: const EdgeInsets.only(top: 4),
-                clipBehavior: Clip.antiAlias,
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxHeight: 152),
-                  child: ListView.builder(
-                    primary: false,
-                    shrinkWrap: true,
-                    padding: EdgeInsets.zero,
-                    itemCount: matches.length,
-                    itemBuilder: (context, index) {
-                      final term = matches[index];
-                      return ListTile(
-                        dense: true,
-                        leading: const Icon(Icons.history),
-                        title: Text(
-                          term,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                        onTap: () {
-                          _search.text = term;
-                          _submitSearch();
-                        },
-                      );
-                    },
-                  ),
-                ),
-              ),
-            );
-          },
-        ),
-      ],
+      ),
     ),
   );
 
+  Future<void> _toggleSuggestions(bool enabled) async {
+    setState(() => _onlineSuggestions = enabled);
+    try {
+      final prefs = await _historyReady;
+      if (!await prefs.setBool(_suggestKey, enabled)) throw StateError('保存失败');
+    } catch (_) {
+      _message('联想设置仅本次生效');
+    }
+  }
+
+  Widget _suggestions() => ListenableBuilder(
+    listenable: _searchSuggestionChanges,
+    builder: (context, _) {
+      if (!_searchFocus.hasFocus) return const SizedBox.shrink();
+      final value = _search.value;
+      final composing =
+          value.isComposingRangeValid && !value.composing.isCollapsed;
+      return Padding(
+        padding: EdgeInsets.only(
+          bottom: MediaQuery.viewInsetsOf(context).bottom,
+        ),
+        child: CozySearchSuggestions(
+          key: ValueKey(composing),
+          query: value.text.trim(),
+          history: _history,
+          local: (_page?.items ?? const <CozyRecommendation>[]).map(
+            (item) => item.title,
+          ),
+          online: _onlineSuggestions,
+          toggleOnline: _toggleSuggestions,
+          suggest: composing
+              ? (_) async => const <String>[]
+              : _cloudPosters.suggest,
+          select: (term) {
+            _search.text = term;
+            _submitSearch();
+          },
+        ),
+      );
+    },
+  );
+
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => LayoutBuilder(builder: _buildHome);
+
+  Widget _buildHome(BuildContext context, BoxConstraints viewport) {
     final run = _searchRun;
     final results =
         (_showOtherResults ? run?.otherHits : run?.matchedHits) ??
@@ -779,13 +980,14 @@ class _CozyHomeState extends State<CozyHome> {
         .toList();
     final recommendations = _page?.items ?? <CozyRecommendation>[];
     final keyboard = MediaQuery.viewInsetsOf(context).bottom > 0;
-    final compact = keyboard || MediaQuery.sizeOf(context).height < 500;
+    final compact = keyboard || viewport.maxHeight < 500;
     return Scaffold(
       // The search box stays at the top while suggestions cover the grid.
       resizeToAvoidBottomInset: false,
       appBar: AppBar(
         title: const Text('CozyTV'),
         actions: [
+          RoomButton(lookup: _roomLookup),
           IconButton(
             tooltip: '搜索历史',
             onPressed: _showHistory,
@@ -817,7 +1019,7 @@ class _CozyHomeState extends State<CozyHome> {
                   Text(
                     run == null
                         ? '发现好电影，点击影片即可全源查找播放。'
-                        : '优先展示完整片名匹配，源站的其他返回单独列出。',
+                        : '普通源和网盘源分开展示，数量按合并后的影片卡片计算。',
                   ),
                   const SizedBox(height: 16),
                 ],
@@ -835,140 +1037,96 @@ class _CozyHomeState extends State<CozyHome> {
                     ],
                   ],
                 ),
-                SizedBox(height: compact ? 4 : 16),
-                if (!keyboard && run != null) ...[
-                  if (run.running)
-                    LinearProgressIndicator(
-                      value: run.batchTotal == 0
-                          ? null
-                          : run.completed / run.batchTotal,
-                    ),
-                  Wrap(
-                    spacing: 12,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    children: [
-                      Text(
-                        '全源搜索 · ${run.cancelled
-                            ? '已停止'
-                            : run.running
-                            ? '搜索中'
-                            : '已完成'} · ${run.completed}/${run.batchTotal} 次请求 · ${run.matchedHits.length} 条片名匹配${run.failures == 0 ? '' : ' · ${run.failures} 个失败'}',
-                      ),
-                      TextButton(
-                        onPressed: _searchDetails,
-                        child: const Text('搜索详情'),
-                      ),
-                      if (run.running)
-                        TextButton(
-                          onPressed: run.cancel,
-                          child: const Text('停止搜索'),
-                        ),
-                      if (!run.running && !run.cancelled && run.failures > 0)
-                        TextButton(
-                          onPressed: run.retryFailed,
-                          child: const Text('重试失败源'),
-                        ),
-                    ],
-                  ),
-                  if (run.otherHits.isNotEmpty)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 8),
-                      child: Wrap(
-                        spacing: 8,
-                        runSpacing: 8,
-                        children: [
-                          ChoiceChip(
-                            selected: !_showOtherResults,
-                            label: Text('片名匹配 (${run.matchedHits.length})'),
-                            onSelected: (_) =>
-                                setState(() => _showOtherResults = false),
-                          ),
-                          ChoiceChip(
-                            selected: _showOtherResults,
-                            label: Text('其他返回 (${run.otherHits.length})'),
-                            onSelected: (_) =>
-                                setState(() => _showOtherResults = true),
-                          ),
-                        ],
-                      ),
-                    ),
-                ] else if (!keyboard) ...[
-                  if (_loading) const LinearProgressIndicator(),
-                  if (_recommendationError != null)
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 8),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            '推荐加载失败：$_recommendationError',
-                            maxLines: 3,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                          TextButton(
-                            onPressed: _loading
-                                ? null
-                                : () => _loadRecommendations(
-                                    page: _requestedPage,
-                                    refresh: true,
-                                  ),
-                            child: const Text('重试推荐'),
-                          ),
-                        ],
-                      ),
-                    ),
-                ],
-                const SizedBox(height: 8),
                 Expanded(
-                  child: (run == null ? recommendations.isEmpty : hits.isEmpty)
-                      ? Center(
-                          child: Text(
-                            run != null
-                                ? (run.running
-                                      ? '正在搜索，结果会陆续显示…'
-                                      : _showOtherResults
-                                      ? '没有其他返回结果'
-                                      : '未找到完整片名匹配，可查看其他返回结果或继续加载更多')
-                                : _loading
-                                ? '正在加载豆瓣推荐…'
-                                : _recommendationError != null
-                                ? '暂时无法获取豆瓣推荐，请稍后重试'
-                                : '本页暂无更多推荐',
-                          ),
-                        )
-                      : run == null
-                      ? _recommendationGrid(recommendations)
-                      : _searchGrid(run, hits),
-                ),
-                if (run == null && !keyboard)
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
+                  child: Stack(
+                    fit: StackFit.expand,
                     children: [
-                      IconButton(
-                        tooltip: '上一页',
-                        onPressed: !_loading && _page != null && _page!.page > 1
-                            ? () => _loadRecommendations(page: _page!.page - 1)
-                            : null,
-                        icon: const Icon(Icons.chevron_left),
-                      ),
-                      Text('第 ${_page?.page ?? 1} 页 · 推荐来自豆瓣'),
-                      IconButton(
-                        tooltip: '下一页',
-                        onPressed: !_loading && (_page?.hasMore ?? false)
-                            ? () => _loadRecommendations(page: _page!.page + 1)
-                            : null,
-                        icon: const Icon(Icons.chevron_right),
+                      if (run != null)
+                        _searchGrid(run, hits, keyboard: keyboard)
+                      else
+                        Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            SizedBox(height: compact ? 4 : 16),
+                            if (!keyboard) ...[
+                              if (_loading) const LinearProgressIndicator(),
+                              if (_recommendationError != null)
+                                Padding(
+                                  padding: const EdgeInsets.only(bottom: 8),
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        '推荐加载失败：$_recommendationError',
+                                        maxLines: 3,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                      TextButton(
+                                        onPressed: _loading
+                                            ? null
+                                            : () => _loadRecommendations(
+                                                page: _requestedPage,
+                                                refresh: true,
+                                              ),
+                                        child: const Text('重试推荐'),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                            ],
+                            const SizedBox(height: 8),
+                            Expanded(
+                              child: recommendations.isEmpty
+                                  ? Center(
+                                      child: Text(
+                                        _loading
+                                            ? '正在加载豆瓣推荐…'
+                                            : _recommendationError != null
+                                            ? '暂时无法获取豆瓣推荐，请稍后重试'
+                                            : '本页暂无更多推荐',
+                                      ),
+                                    )
+                                  : _recommendationGrid(recommendations),
+                            ),
+                            if (!keyboard)
+                              Row(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  IconButton(
+                                    tooltip: '上一页',
+                                    onPressed:
+                                        !_loading &&
+                                            _page != null &&
+                                            _page!.page > 1
+                                        ? () => _loadRecommendations(
+                                            page: _page!.page - 1,
+                                          )
+                                        : null,
+                                    icon: const Icon(Icons.chevron_left),
+                                  ),
+                                  Text('第 ${_page?.page ?? 1} 页 · 推荐来自豆瓣'),
+                                  IconButton(
+                                    tooltip: '下一页',
+                                    onPressed:
+                                        !_loading && (_page?.hasMore ?? false)
+                                        ? () => _loadRecommendations(
+                                            page: _page!.page + 1,
+                                          )
+                                        : null,
+                                    icon: const Icon(Icons.chevron_right),
+                                  ),
+                                ],
+                              ),
+                          ],
+                        ),
+                      Align(
+                        alignment: Alignment.topLeft,
+                        child: _suggestions(),
                       ),
                     ],
                   ),
-                if (!keyboard && run != null && run.hasMore && !run.cancelled)
-                  Center(
-                    child: TextButton.icon(
-                      onPressed: run.running ? null : run.loadMore,
-                      icon: const Icon(Icons.expand_more),
-                      label: const Text('加载更多搜索结果'),
-                    ),
-                  ),
+                ),
               ],
             ),
           ),

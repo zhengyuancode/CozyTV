@@ -1,0 +1,51 @@
+name: CozyTV client
+on:
+  push:
+    paths: ['apps/cozytv/**', '.github/workflows/cozytv-client.yml']
+  pull_request:
+    paths: ['apps/cozytv/**', '.github/workflows/cozytv-client.yml']
+  workflow_dispatch:
+jobs:
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            target: macos
+            artifact: apps/cozytv/build/CozyTV-macos.zip
+          - os: windows-latest
+            target: windows
+            artifact: apps/cozytv/build/windows/x64/runner/Release/
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.2'
+          channel: stable
+          cache: true
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.x'
+      - name: Prepare desktop runners and dependencies
+        shell: bash
+        run: bash apps/cozytv/tool/bootstrap.sh
+      - name: Analyze
+        working-directory: apps/cozytv
+        run: flutter analyze
+      - name: Test engine
+        working-directory: apps/cozytv
+        run: flutter test
+      - name: Build desktop preview
+        working-directory: apps/cozytv
+        run: flutter build ${{ matrix.target }} --release
+      - name: Archive macOS application with permissions and symlinks
+        if: matrix.target == 'macos'
+        working-directory: apps/cozytv
+        run: ditto -c -k --sequesterRsrc --keepParent build/macos/Build/Products/Release/CozyTV.app build/CozyTV-macos.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CozyTV-${{ matrix.target }}-preview
+          path: ${{ matrix.artifact }}
+          if-no-files-found: error

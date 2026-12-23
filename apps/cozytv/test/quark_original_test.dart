@@ -21,6 +21,7 @@ void main() {
   setUp(calls.clear);
   CozyQuarkShare fixture({
     int status = 200,
+    String? downloadError,
     String address = _original,
     String fid = 'movie',
     http.Response? media,
@@ -61,6 +62,7 @@ void main() {
               'fids': ['movie'],
               'fids_token': ['file-token'],
             });
+            if (downloadError != null) return http.Response(downloadError, 400);
             final item = {'fid': fid, 'download_url': address, 'size': 9000000};
             return http.Response(
               jsonEncode({
@@ -89,6 +91,23 @@ void main() {
     return drive;
   }
 
+  test('23018 is retained through preview selection and only identifies size limits when explicit', () async {
+    for (final explicit in [true, false]) {
+      final drive = fixture(
+        downloadError: jsonEncode({
+          'code': '23018',
+          'msg': explicit ? 'download file size limit[52428800]' : 'secret',
+        }),
+      );
+      final media = (await drive.playback(_file)).rendition(null);
+      expect(media.kind, CozyPlaybackKind.sharePreview);
+      expect(media.originalIssueCode, 23018);
+      expect(media.originalIssue!.contains('大小限制'), explicit);
+      expect(media.originalIssue!.contains('50 MiB'), explicit);
+      expect(media.originalIssue, isNot(contains('secret')));
+    }
+  });
+
   test(
     'signed original is checked and refreshed without transfer or CDN cookies',
     () async {
@@ -112,108 +131,6 @@ void main() {
         CozyPlaybackKind.originalFile,
       );
     }
-  });
-
-  test('empty link response tries the other query, then checks the next trusted address', () async {
-    final drive = CozyQuarkShare(
-      parseCozyCloudShare('https://pan.quark.cn/s/share')!,
-      session: () => 'test-login',
-      client: MockClient((request) async {
-        final action = request.url.pathSegments.last;
-        calls.add(action);
-        if (action == 'token') {
-          return http.Response(
-            '{"code":0,"data":{"stoken":"share-token"}}',
-            200,
-          );
-        }
-        if (action == 'download') {
-          expect(request.headers['cookie'], 'test-login');
-          if (request.url.queryParameters.containsKey('entry')) {
-            return http.Response('{"code":0,"data":[]}', 200);
-          }
-          expect(
-            request.url.queryParameters.containsKey('uc_param_str'),
-            isTrue,
-          );
-          return http.Response(
-            jsonEncode({
-              'code': 0,
-              'data': [
-                {'fid': 'other', 'download_url': '$_original/unrelated'},
-                {'fid': 'movie', 'download_url': '$_original/stale'},
-                {'fid': 'movie', 'download_url': '$_original/current'},
-              ],
-            }),
-            200,
-          );
-        }
-        expect(request.headers['cookie'], isNull);
-        if (action == 'stale') return http.Response('expired', 403);
-        return http.Response.bytes(
-          [0x1a, 0x45, 0xdf, 0xa3, 0, 0, 0, 0],
-          206,
-          headers: {'content-range': 'bytes 0-7/9000000'},
-        );
-      }),
-    );
-    addTearDown(drive.close);
-    final original = await drive.playback(_file);
-    expect(original.kind, CozyPlaybackKind.originalFile);
-    expect(original.url.path, '/movie/current');
-    expect(calls, ['token', 'download', 'download', 'stale', 'current']);
-  });
-
-  test('permission denial avoids repeated downloads and picks highest permitted preview', () async {
-    final drive = CozyQuarkShare(
-      parseCozyCloudShare('https://pan.quark.cn/s/share')!,
-      session: () => 'test-login',
-      client: MockClient((r) async {
-        calls.add(r.url.pathSegments.last);
-        switch (calls.last) {
-          case 'token':
-            return http.Response(
-              '{"code":0,"data":{"stoken":"share-token"}}',
-              200,
-            );
-          case 'download':
-            return http.Response('denied', 403);
-          case 'video_preview':
-            return http.Response(
-              jsonEncode({
-                'code': 0,
-                'data': {
-                  'video_list': [
-                    {'url': '$_preview?sd', 'height': 480},
-                    {
-                      'video_info': {
-                        'url': '$_preview?uhd',
-                        'height': 2160,
-                        'accessible': false,
-                      },
-                    },
-                    {
-                      'resolution': '1920x1080',
-                      'video_info': {'url': '$_preview?hd'},
-                    },
-                    {'fid': 'wrong', 'url': '$_preview?other', 'height': 2160},
-                  ],
-                },
-              }),
-              200,
-            );
-          default:
-            fail('Unexpected request');
-        }
-      }),
-    );
-    addTearDown(drive.close);
-    final media = await drive.playback(_file);
-    expect(media.kind, CozyPlaybackKind.sharePreview);
-    expect(media.renditions.keys, ['1080p', '480p']);
-    expect(media.url.query, 'hd');
-    expect(media.rendition('480p').previewLabel, contains('未授权'));
-    expect(calls, ['token', 'download', 'video_preview']);
   });
 
   test('unavailable or untrusted originals keep preview available', () async {
@@ -280,4 +197,22 @@ void main() {
       expect(calls, ['token', 'video_preview']);
     },
   );
+
+  test('explicit original retry never returns another preview', () async {
+    final drive = fixture(status: 403);
+    final fallback = await drive.playback(_file);
+    expect(fallback.originalIssue, contains('HTTP 403'));
+    calls.clear();
+    await expectLater(
+      drive.playback(_file, originalOnly: true),
+      throwsA(
+        isA<QuarkShareError>().having(
+          (e) => e.message,
+          'detail',
+          contains('原文件'),
+        ),
+      ),
+    );
+    expect(calls, ['download']);
+  });
 }

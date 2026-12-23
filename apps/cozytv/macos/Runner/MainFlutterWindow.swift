@@ -10,6 +10,7 @@ class MainFlutterWindow: NSWindow {
     self.setFrame(windowFrame, display: true)
 
     RegisterGeneratedPlugins(registry: flutterViewController)
+    DriveAccess.register(flutterViewController.engine.binaryMessenger)
     let network = FlutterMethodChannel(
       name: "cozytv/network", binaryMessenger: flutterViewController.engine.binaryMessenger)
     network.setMethodCallHandler { call, result in
@@ -29,5 +30,8 @@ class MainFlutterWindow: NSWindow {
     }
 
     super.awakeFromNib()
+    if let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String {
+      title = "CozyTV · Build \(build)"
+    }
   }
 }

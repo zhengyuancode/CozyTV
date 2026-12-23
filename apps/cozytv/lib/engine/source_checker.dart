@@ -103,7 +103,6 @@ class CozySourceChecker {
             source,
             CozySourceStatus.uncertain,
             '脚本检测达到时间上限，已保留：$e',
-            timedOut: true,
           );
         }
         final status = e is CozyHttpException ? e.statusCode : null;

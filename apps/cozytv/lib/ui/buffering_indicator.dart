@@ -3,6 +3,17 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
 
+double? cozyOriginalRate(int? size, Duration duration, double speed) {
+  if (size == null ||
+      size <= 0 ||
+      duration.inMilliseconds <= 0 ||
+      speed <= 0 ||
+      !speed.isFinite) {
+    return null;
+  }
+  return size * 1000 * speed / duration.inMilliseconds;
+}
+
 String cozyRateLabel(double? rate) {
   if (rate == null || !rate.isFinite || rate < 0) return '— KB/s';
   if (rate < 1024) return '${rate.round()} B/s';
@@ -18,7 +29,12 @@ Future<double?> cozyCacheRate(Player player) async {
 
 /// Mounted only while opening a video or filling the playback buffer.
 class CozyBufferingIndicator extends StatefulWidget {
-  const CozyBufferingIndicator({super.key, required this.sample});
+  const CozyBufferingIndicator({
+    super.key,
+    required this.sample,
+    this.requiredRate,
+  });
+  final double? Function()? requiredRate;
   final Future<double?> Function() sample;
 
   @override
@@ -28,6 +44,7 @@ class CozyBufferingIndicator extends StatefulWidget {
 class _BufferingState extends State<CozyBufferingIndicator> {
   Timer? _timer;
   double? _rate;
+  double? _required;
 
   @override
   void initState() {
@@ -43,7 +60,13 @@ class _BufferingState extends State<CozyBufferingIndicator> {
       // The player may be changing media or shutting down.
     }
     if (!mounted) return;
-    if (rate != _rate) setState(() => _rate = rate);
+    final required = widget.requiredRate?.call();
+    if (rate != _rate || required != _required) {
+      setState(() {
+        _rate = rate;
+        _required = required;
+      });
+    }
     _timer = Timer(const Duration(milliseconds: 800), _poll);
   }
 
@@ -76,7 +99,9 @@ class _BufferingState extends State<CozyBufferingIndicator> {
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
               child: Text(
-                '↓ ${cozyRateLabel(_rate)}',
+                _required == null
+                    ? '↓ ${cozyRateLabel(_rate)}'
+                    : '↓ ${cozyRateLabel(_rate)}  ·  原画平均需 ${cozyRateLabel(_required)}',
                 style: const TextStyle(
                   fontSize: 13,
                   color: Colors.white,

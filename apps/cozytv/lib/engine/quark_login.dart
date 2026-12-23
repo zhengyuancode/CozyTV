@@ -16,15 +16,14 @@ class CozyQuarkLogin {
   // Match the QR flow used by the current Quark web client. A desktop
   // challenge with different parameters can be issued but rejected on scan.
   static const _clientId = '532';
-  static const webUserAgent =
-      'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) '
-      'AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
   static const _providerHeaders = {
     'Accept': 'application/json, text/plain, */*',
     'Origin': 'https://pan.quark.cn',
     'Referer': 'https://pan.quark.cn/',
     'Cache-Control': 'no-store',
-    'User-Agent': webUserAgent,
+    'User-Agent':
+        'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) '
+        'AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
   };
 
   Future<({String token, Uri url})> start() async {
@@ -82,7 +81,12 @@ class CozyQuarkLogin {
     return session;
   }
 
-  Future<bool> isValid(String session) async {
+  Future<bool> isValid(String session) async => await account(session) != null;
+
+  /// A successful profile may omit the UID. Never key local state by the
+  /// display name. Callers can scope a verified session without an account ID.
+  Future<({String? uid})?> account(String session) async {
+    if (session.trim().isEmpty) return null;
     final response = await _get(
       Uri.https('pan.quark.cn', '/account/info', {
         'fr': 'pc',
@@ -91,13 +95,35 @@ class CozyQuarkLogin {
       headers: {'Cookie': session},
       allowUnauthorized: true,
     );
-    if (response.statusCode == 401 || response.statusCode == 403) return false;
+    if (response.statusCode == 401 || response.statusCode == 403) return null;
     final result = jsonDecode(utf8.decode(response.bodyBytes));
-    if (result case {'data': final Map account}) {
-      if (account['uid'] != null || account['nickname'] != null) return true;
-      if (result['code'] == 'OK' && account.isEmpty) return false;
+    if (result is! Map) throw const FormatException('夸克账号响应无效');
+    final code = result['code']?.toString();
+    if (code == '401' || code == '403') return null;
+    if ((code != null && !const {'OK', '0', '200'}.contains(code)) ||
+        result['success'] == false) {
+      throw const FormatException('夸克账号校验请求未成功');
     }
-    throw StateError('暂时无法检查夸克登录状态');
+    final profile = result['data'];
+    if (profile is! Map) throw const FormatException('夸克账号响应缺少资料');
+    if (profile.isEmpty || profile['is_login'] == false) return null;
+    for (final field in ['uid', 'user_id', 'userId']) {
+      final value = profile[field];
+      if (value == null || value == '') continue;
+      if (value is! String && value is! int) {
+        throw const FormatException('夸克账号标识格式异常');
+      }
+      final id = value.toString().trim();
+      if (id.isEmpty || const {'0', '-1', 'null', 'undefined'}.contains(id)) {
+        return null;
+      }
+      return (uid: id);
+    }
+    final name = profile['nickname'];
+    if (code != null && name is String && name.trim().isNotEmpty) {
+      return (uid: null);
+    }
+    throw const FormatException('夸克未返回可验证的账号资料');
   }
 
   Future<Map> _cas(String action, {String? token}) async {

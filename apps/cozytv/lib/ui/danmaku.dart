@@ -10,19 +10,43 @@ import 'package:media_kit_video/media_kit_video.dart';
 
 import '../engine/danmaku.dart';
 import 'buffering_indicator.dart';
-import 'cozy_player.dart';
 import 'seek_bar.dart';
-import 'playback_levels.dart';
+import '../engine/danmaku_sync.dart';
+import 'danmaku_settings.dart';
+import 'danmaku_search.dart';
+import 'room_panel.dart';
+import 'room_chat.dart';
+import 'room_playback.dart';
+import 'danmaku_overlay.dart';
 
 class CozyDanmaku extends ChangeNotifier {
-  CozyDanmakuClient? _client;
-  final _levels = CozyPlaybackLevels();
+  CozyDanmaku({CozyDanmakuClient? client})
+    : _client = client ?? CozyDanmakuClient() {
+    settings.addListener(_refreshTime);
+  }
+
+  final CozyDanmakuClient _client;
+  DanmakuSelection? _manual;
+  RoomPlayback? _roomPlayback;
+  RoomPlayback? get roomPlayback => _roomPlayback;
+  set roomPlayback(RoomPlayback? value) {
+    _roomPlayback = value;
+    notifyListeners();
+  }
+
+  final brightness = ValueNotifier<double>(1);
+  final _barVisible = ValueNotifier(false);
+  void _visibility(bool value) {
+    if (!_disposed) _barVisible.value = value;
+  }
+
   List<CozyLine> lines = const [];
   CozyEpisode? selected;
   void Function(CozyEpisode)? selectEpisode;
   List<({String label, bool selected, VoidCallback choose})> Function()?
   qualities;
   Future<double?> Function()? sampleRate;
+  double? Function()? requiredRate;
   String? message;
   bool _opening = false;
 
@@ -42,48 +66,88 @@ class CozyDanmaku extends ChangeNotifier {
 
   int _request = 0;
   bool _disposed = false;
-  bool enabled = true;
+  final settings = CozyDanmakuSettings();
+  String _scope = '';
+  CozyTimeline _reference = const CozyTimeline();
+  CozyTimeline _video = const CozyTimeline();
+  int _mediaRequest = 0;
+  StreamSubscription<Duration>? _duration;
+
+  // Read chapter markers only after opening the current rendition. A seek
+  // changes the clock, not the reference or the per-episode adjustment.
+  Future<void> mediaReady(Player player) async {
+    if (_disposed) return;
+    final token = ++_mediaRequest;
+    unawaited(_duration?.cancel());
+    unawaited(_position?.cancel());
+    final chapters = <({int at, String title})>[];
+    void update(Duration duration) {
+      if (_disposed || token != _mediaRequest) return;
+      _video = CozyTimeline.chapters(duration.inMilliseconds, chapters);
+      settings.calibrate(_reference, _video);
+      if (_selected.length > 1) _rebuildComments();
+    }
+
+    _clock.value = player.state.position.inMilliseconds;
+    _position = player.stream.position.listen((value) {
+      if (_disposed || token != _mediaRequest) return;
+      _clock.value = value.inMilliseconds;
+      unawaited(_updateWindow());
+    });
+    update(player.state.duration);
+    unawaited(_updateWindow());
+    _duration = player.stream.duration.distinct().listen(update);
+    final native = player.platform;
+    if (native is! NativePlayer) return;
+    try {
+      final count =
+          int.tryParse(await native.getProperty('chapter-list/count')) ?? 0;
+      for (var i = 0; i < count && i < 64; i++) {
+        if (_disposed || token != _mediaRequest) return;
+        final at = double.tryParse(
+          await native.getProperty('chapter-list/$i/time'),
+        );
+        if (at == null || !at.isFinite || at < 0) break;
+        final title = await native.getProperty('chapter-list/$i/title');
+        chapters.add((at: (at * 1000).round(), title: title));
+      }
+      if (!_disposed && token == _mediaRequest) update(player.state.duration);
+    } catch (_) {
+      // Files without chapters still support source offsets and manual sync.
+    }
+  }
+
   bool loading = false;
   String? status;
   String _title = '';
   String _episode = '';
-  String _year = '';
-  StreamSubscription<int>? _positions;
-  Player? _player;
-  OnlineComments? _track;
-
-  void follow(CozyPlayer player) {
-    _player = player;
-    _positions?.cancel();
-    _positions = player.stream.position
-        .map(
-          (time) => player.interruption.value?.pinned == true
-              ? player.state.position.inSeconds
-              : time.inSeconds,
-        )
-        .distinct()
-        .listen((seconds) {
-          if (enabled) unawaited(_updateWindow(Duration(seconds: seconds)));
-        });
-  }
-
-  Future<void> _updateWindow(Duration time) async {
-    final track = _track;
-    if (track == null || !track.segmented) return;
-    if (await track.update(time) && !_disposed && identical(track, _track)) {
-      comments = track.items;
-      notifyListeners();
-    }
-  }
+  String _line = '';
 
   List<CozyComment> comments = const [];
 
-  void reset(String title, String episode, {String year = ''}) {
-    _client?.close();
-    _client = null;
+  void reset(
+    String title,
+    String episode, {
+    String scope = '',
+    String year = '',
+    String line = '',
+  }) {
+    _mediaRequest++;
+    _duration?.cancel();
+    _duration = null;
+    _scope = scope;
+    _position?.cancel();
+    _position = null;
+    _tracks.clear();
+    _selected.clear();
     _year = year;
-    _track = null;
+    _clock.value = 0;
+    _line = line;
+    _reference = const CozyTimeline();
+    _video = const CozyTimeline();
     _request++;
+    _manual = null;
+    _matched = false;
     _supplied = null;
     _inline = null;
     _title = title;
@@ -95,37 +159,178 @@ class CozyDanmaku extends ChangeNotifier {
     notifyListeners();
   }
 
+  static const _multiKey = 'cozytv.multiPlatformComments';
+  bool _multi = false;
+  String _year = '';
+  // Only the player's presentation position drives both rendering and page
+  // selection. Seeking, buffering and playback rate need no separate timer.
+  final _clock = ValueNotifier<int>(0);
+  int get positionMs => _clock.value;
+  StreamSubscription<Duration>? _position;
+  final _tracks = <DanmakuPlatform, DanmakuTrack>{};
+  final _selected = <DanmakuPlatform>{};
+  SharedPreferences? _prefs;
+  bool _lastAuto = true;
+  bool _refreshing = false;
+  int? _lastBucket;
+
+  void _refreshTime() {
+    if (_lastAuto != settings.automatic) {
+      _lastAuto = settings.automatic;
+      if (_selected.length > 1) {
+        _rebuildComments();
+        _lastBucket = null;
+      }
+    }
+    // A timing adjustment can move a paused video to another page. Wait
+    // until bind/calibrate finish so we only fetch the final selection.
+    if (_selected.isNotEmpty) scheduleMicrotask(_updateWindow);
+  }
+
+  void _bindSelection() {
+    final selected = _selected.map((p) => _tracks[p]!).toList();
+    final first = selected.first.episode;
+    _reference = selected.length == 1 ? first.timeline : const CozyTimeline();
+    settings.bind(_prefs!, [
+      _scope,
+      _title,
+      _episode,
+      if (selected.length == 1 && first.platform == DanmakuPlatform.bili)
+        'bilibili'
+      else
+        ...(_selected.map((p) => p.name).toList()..sort()),
+      if (_manual != null)
+        for (final item in selected) item.episode.cid,
+    ]);
+    settings.calibrate(_reference, _video);
+    _rebuildComments();
+    _lastBucket = null;
+    unawaited(_updateWindow());
+  }
+
+  void _rebuildComments() {
+    if (_disposed || _selected.isEmpty) return;
+    final selected = _selected.map((p) => _tracks[p]!);
+    comments = selected.length == 1
+        ? selected.single.comments
+        : combineDanmaku(selected, _video, automatic: settings.automatic);
+    status = comments.isNotEmpty
+        ? null
+        : selected.any((t) => t.incomplete)
+        ? '弹幕分段加载失败，稍后重试'
+        : '当前时段暂无弹幕';
+    notifyListeners();
+  }
+
+  Future<void> _updateWindow({bool retry = false}) async {
+    if (_disposed || _selected.isEmpty || _refreshing) return;
+    final ms = positionMs - settings.offsetMs;
+    final bucket = ms ~/ 5000;
+    if (_lastBucket == bucket) return;
+    _lastBucket = bucket;
+    final request = _request;
+    _refreshing = true;
+    try {
+      final changed = await Future.wait(
+        _selected.map((p) async {
+          final track = _tracks[p]!;
+          final offset = _selected.length > 1 && settings.automatic
+              ? calibrateDanmaku(track.episode.timeline, _video).offsetMs
+              : 0;
+          try {
+            return await track.at(ms - offset, retry: retry);
+          } catch (_) {
+            return true;
+          }
+        }),
+      );
+      if (!_disposed && request == _request && changed.contains(true)) {
+        _rebuildComments();
+      }
+    } finally {
+      _refreshing = false;
+      if (!_disposed &&
+          _lastBucket != (positionMs - settings.offsetMs) ~/ 5000) {
+        unawaited(_updateWindow());
+      }
+    }
+  }
+
+  Widget _sources() => Wrap(
+    spacing: 6,
+    children: [
+      for (final platform in _tracks.keys)
+        FilterChip(
+          label: Text(platform.label),
+          selected: _selected.contains(platform),
+          onSelected: (value) {
+            if (value) {
+              _selected.add(platform);
+            } else if (_selected.length > 1) {
+              _selected.remove(platform);
+            } else {
+              return;
+            }
+            _bindSelection();
+          },
+        ),
+    ],
+  );
+
+  Widget _multiSwitch() => SwitchListTile(
+    contentPadding: EdgeInsets.zero,
+    title: const Text('多平台自动匹配'),
+    subtitle: const Text('片名发给哔哩哔哩、爱奇艺和优酷，腾讯视频、芒果TV 的作品由优酷检索。只在本机核对集数。'),
+    value: _multi,
+    onChanged: (v) async {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(_multiKey, v);
+      if (_disposed) return;
+      _manual = null;
+      await load(supplied: _supplied, inline: _inline);
+    },
+  );
   static const _onlineKey = 'cozytv.onlineComments';
   bool _online = false;
+  bool _matched = false;
   Uri? _supplied;
   String? _inline;
 
   Future<void> load({Uri? supplied, String? inline}) async {
     if (_disposed) return;
-    _client?.close();
-    final client = _client = CozyDanmakuClient();
     _supplied = supplied;
     _inline = inline;
+    // Reconnecting or changing quality on the same video keeps the chosen
+    // comments. reset() clears the selection when another episode opens.
+    if (_manual != null && _online) return;
     final request = ++_request;
+    _tracks.clear();
+    _selected.clear();
+    var metadata = const CozyTimeline();
+    void capture(CozyTimeline timeline) => metadata = timeline;
     loading = true;
-    _track = null;
+    _matched = false;
     comments = const [];
     status = null;
     notifyListeners();
     try {
       final prefs = await SharedPreferences.getInstance();
       if (_request != request) return;
+      _prefs = prefs;
       _online = prefs.getBool(_onlineKey) ?? false;
+      _multi = prefs.getBool(_multiKey) ?? false;
+      settings.bind(prefs, [_scope, _title, _episode, 'source']);
       if (inline != null) {
         try {
-          comments = parseCozyDanmaku(inline);
+          comments = parseCozyDanmaku(inline, onTimeline: capture);
         } catch (_) {
           status = '片源内嵌弹幕格式无效';
         }
       }
       if (comments.isEmpty && supplied != null) {
         try {
-          final result = await client.read(supplied);
+          metadata = const CozyTimeline();
+          final result = await _client.read(supplied, onTimeline: capture);
           if (_request != request) return;
           comments = result;
         } catch (_) {
@@ -134,21 +339,38 @@ class CozyDanmaku extends ChangeNotifier {
         }
       }
       if (comments.isEmpty && _online) {
-        final result = await client.match(
-          _title,
-          _episode,
-          year: _year,
-          position: _player?.state.position ?? Duration.zero,
-        );
+        final tracks = await _client
+            .matchTracks(
+              _title,
+              _episode,
+              year: _year,
+              line: _line,
+              video: _video,
+              positionMs: positionMs,
+              platforms: _multi
+                  ? DanmakuPlatform.values.toSet()
+                  : {DanmakuPlatform.bili},
+            )
+            .timeout(const Duration(seconds: 34));
         if (_request != request) return;
-        _track = result;
-        comments = result?.items ?? const [];
-        if (result != null) {
-          unawaited(_updateWindow(_player?.state.position ?? Duration.zero));
+        if (tracks.isNotEmpty) {
+          _matched = true;
+          for (final track in tracks) {
+            _tracks[track.episode.platform] = track;
+          }
+          _selected.add(tracks.first.episode.platform);
+          _bindSelection();
+          return;
         }
         status = '未匹配到同名同集弹幕';
       }
-      status ??= '本集暂无片源弹幕';
+      if (comments.isNotEmpty) {
+        _reference = metadata;
+        settings.calibrate(_reference, _video);
+        status = null;
+      } else {
+        status ??= '本集暂无片源弹幕';
+      }
     } catch (_) {
       if (_request == request) status = '联网弹幕暂不可用';
     } finally {
@@ -161,20 +383,124 @@ class CozyDanmaku extends ChangeNotifier {
 
   Future<void> _setOnline(bool enabled) async {
     final prefs = await SharedPreferences.getInstance();
+    if (enabled) await prefs.setBool(_multiKey, true);
     await prefs.setBool(_onlineKey, enabled);
+    if (!enabled) _manual = null;
     if (!_disposed) await load(supplied: _supplied, inline: _inline);
   }
 
-  void _toggle() {
-    enabled = !enabled;
-    if (enabled) {
-      unawaited(_updateWindow(_player?.state.position ?? Duration.zero));
+  Future<void> _customSearch(BuildContext context) async {
+    final request = _request;
+    final choice = await showDialog<DanmakuSelection>(
+      context: context,
+      builder: (_) => DanmakuSearchDialog(
+        client: _client,
+        positionMs: () => positionMs,
+        allPlatforms: _multi,
+        canMerge: _selected.isNotEmpty,
+        title:
+            _manual?.title ??
+            (CozyDanmakuClient.validTitle(_title) ? _title : ''),
+        filter:
+            _manual?.filter ??
+            CozyDanmakuClient.episodeNumber(_episode)?.toString() ??
+            '',
+      ),
+    );
+    if (choice == null || _disposed || request != _request) return;
+    final prefs = await SharedPreferences.getInstance();
+    if (_disposed || request != _request || !_online) return;
+    _request++;
+    _manual = choice;
+    _matched = true;
+    status = null;
+    _prefs = prefs;
+    if (!choice.merge) _selected.clear();
+    _tracks[choice.episode.platform] = choice.track;
+    _selected.add(choice.episode.platform);
+    _bindSelection();
+  }
+
+  bool get _canSearch => _online && !loading && (status != null || _matched);
+
+  Widget _searchButton(BuildContext context) => TextButton(
+    onPressed: () => _customSearch(context),
+    child: const Text('自定义搜索'),
+  );
+
+  Future<void> _danmakuPanel(BuildContext context) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (_disposed || !context.mounted) return;
+      settings.init(prefs);
+    } catch (_) {
+      if (_disposed || !context.mounted) return;
+      settings.saveFailed = true;
     }
-    notifyListeners();
+    await showDialog<void>(
+      context: context,
+      barrierColor: Colors.black26,
+      builder: (ctx) => SafeArea(
+        child: Align(
+          alignment: Alignment.centerRight,
+          child: Container(
+            constraints: const BoxConstraints(maxWidth: 350),
+            padding: const EdgeInsets.all(12),
+            child: Material(
+              color: const Color(0xf51a201e),
+              borderRadius: BorderRadius.circular(22),
+              clipBehavior: Clip.antiAlias,
+              child: ListView(
+                padding: const EdgeInsets.all(18),
+                children: [
+                  Row(
+                    children: [
+                      const Expanded(
+                        child: Text(
+                          '弹幕设置',
+                          style: TextStyle(
+                            fontSize: 19,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ),
+                      IconButton(
+                        onPressed: () => Navigator.pop(ctx),
+                        icon: const Icon(Icons.close),
+                      ),
+                    ],
+                  ),
+                  ListenableBuilder(
+                    listenable: this,
+                    builder: (context, _) => Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        if (_tracks.length > 1) ...[
+                          const Text('选择弹幕来源，可多选合并'),
+                          _sources(),
+                        ],
+                        if (_online && !loading) _searchButton(context),
+                        if (_online) _multiSwitch(),
+                      ],
+                    ),
+                  ),
+                  ListenableBuilder(
+                    listenable: this,
+                    builder: (_, _) => DanmakuSettingsPanel(
+                      settings: settings,
+                      hasComments: comments.isNotEmpty,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
   }
 
   void _panel(BuildContext context, Player player, {bool episodes = false}) {
-    if (!episodes) _levels.read();
     showDialog<void>(
       context: context,
       builder: (ctx) {
@@ -231,42 +557,24 @@ class CozyDanmaku extends ChangeNotifier {
                         ),
                       ]
                     else ...[
-                      Text(_levels.system ? '屏幕亮度' : '视频亮度'),
+                      const Text('视频亮度'),
                       ValueListenableBuilder<double>(
-                        valueListenable: _levels.brightness,
+                        valueListenable: brightness,
                         builder: (_, v, _) => Slider(
                           value: v,
-                          onChanged: (v) =>
-                              _levels.setLevel(sound: false, value: v),
+                          onChanged: (v) => brightness.value = v,
                         ),
                       ),
-                      if (_levels.system) ...[
-                        const Text('设备音量'),
-                        const Padding(
-                          padding: EdgeInsets.fromLTRB(16, 10, 16, 0),
-                          child: SizedBox(
-                            height: 44,
-                            child: UiKitView(viewType: 'cozytv/volume_control'),
-                          ),
+                      const Text('播放音量'),
+                      StreamBuilder<double>(
+                        stream: player.stream.volume,
+                        initialData: player.state.volume,
+                        builder: (_, v) => Slider(
+                          value: (v.data ?? 100).clamp(0.0, 100.0),
+                          max: 100,
+                          onChanged: player.setVolume,
                         ),
-                        ValueListenableBuilder<String?>(
-                          valueListenable: _levels.error,
-                          builder: (_, text, _) => text == null
-                              ? const SizedBox.shrink()
-                              : Text(text),
-                        ),
-                      ] else ...[
-                        const Text('播放音量'),
-                        StreamBuilder<double>(
-                          stream: player.stream.volume,
-                          initialData: player.state.volume,
-                          builder: (_, v) => Slider(
-                            value: (v.data ?? 100).clamp(0.0, 100.0),
-                            max: 100,
-                            onChanged: player.setVolume,
-                          ),
-                        ),
-                      ],
+                      ),
                       const Text('播放速度'),
                       Wrap(
                         spacing: 6,
@@ -283,8 +591,24 @@ class CozyDanmaku extends ChangeNotifier {
                         ],
                       ),
                       const SizedBox(height: 14),
-                      button(active: true, inSettings: true),
-                      onlineSwitch(),
+                      button(active: true),
+                      ListenableBuilder(
+                        listenable: this,
+                        builder: (_, _) => SwitchListTile(
+                          contentPadding: EdgeInsets.zero,
+                          title: const Text('联网匹配弹幕'),
+                          subtitle: const Text(
+                            '片源缺少弹幕时搜索片名，在本机匹配集数。开启后默认搜索哔哩哔哩、爱奇艺和优酷。',
+                          ),
+                          value: _online,
+                          onChanged: _setOnline,
+                        ),
+                      ),
+                      ListenableBuilder(
+                        listenable: this,
+                        builder: (_, _) =>
+                            _online ? _multiSwitch() : const SizedBox.shrink(),
+                      ),
                       const SizedBox(height: 14),
                       const Text('清晰度'),
                       if (options.isEmpty)
@@ -312,100 +636,92 @@ class CozyDanmaku extends ChangeNotifier {
           ),
         );
       },
-    ).whenComplete(() {
-      if (!episodes && !_disposed) _levels.read();
-    });
+    );
   }
 
-  Widget controls(VideoState state, CozyPlayer player) =>
-      ValueListenableBuilder(
-        valueListenable: player.interruption,
-        builder: (context, item, _) => Stack(
-          fit: StackFit.expand,
-          children: [
-            if (!_levels.system)
-              IgnorePointer(
-                child: ValueListenableBuilder<double>(
-                  valueListenable: _levels.brightness,
-                  builder: (_, value, _) => ColoredBox(
-                    color: Colors.black.withValues(alpha: (1 - value) * .85),
-                  ),
-                ),
-              ),
-            if (item?.pinned != true)
-              IgnorePointer(
-                child: ListenableBuilder(
-                  listenable: this,
-                  builder: (context, _) => !enabled || comments.isEmpty
-                      ? const SizedBox.shrink()
-                      : StreamBuilder<Duration>(
-                          stream: player.stream.position,
-                          initialData: player.state.position,
-                          builder: (context, position) => CustomPaint(
-                            painter: _CommentPainter(
-                              comments,
-                              position.data!.inMilliseconds,
-                            ),
-                          ),
-                        ),
-                ),
-              ),
-            IgnorePointer(
-              child: ListenableBuilder(
-                listenable: this,
-                builder: (context, _) =>
-                    (_opening || message != null) && isFullscreen(context)
-                    ? Center(
-                        child: Container(
-                          padding: const EdgeInsets.all(12),
-                          color: Colors.black87,
-                          child: _opening
-                              ? CozyBufferingIndicator(
-                                  sample:
-                                      sampleRate ?? () => cozyCacheRate(player),
-                                )
-                              : Text(message!, textAlign: TextAlign.center),
-                        ),
-                      )
-                    : const SizedBox.shrink(),
-              ),
-            ),
-            Material(
-              type: MaterialType.transparency,
-              child: _levels.system && isFullscreen(state.context)
-                  ? CozySystemControls(
-                      levels: _levels,
-                      builder: (_) => _videoControls(state, player),
-                    )
-                  : _videoControls(state, player),
-            ),
-            if (item != null)
-              Positioned(
-                bottom: 54,
-                right: 10,
-                left: 10,
-                child: SafeArea(
-                  top: false,
-                  child: Align(
-                    alignment: Alignment.centerRight,
-                    child: FittedBox(
-                      fit: BoxFit.scaleDown,
-                      child: CozyBreakActions(player: player, item: item),
-                    ),
-                  ),
-                ),
-              ),
-          ],
+  Widget controls(VideoState state, Player player) => Stack(
+    fit: StackFit.expand,
+    children: [
+      IgnorePointer(
+        child: ValueListenableBuilder<double>(
+          valueListenable: brightness,
+          builder: (_, value, _) => ColoredBox(
+            color: Colors.black.withValues(alpha: (1 - value) * .85),
+          ),
         ),
-      );
+      ),
+      IgnorePointer(
+        child: ListenableBuilder(
+          listenable: this,
+          builder: (context, _) => ListenableBuilder(
+            listenable: settings,
+            builder: (_, _) => !settings.visible || comments.isEmpty
+                ? const SizedBox.shrink()
+                : DanmakuOverlay(
+                    settings: settings,
+                    comments: comments,
+                    positionMs: _clock,
+                  ),
+          ),
+        ),
+      ),
+      IgnorePointer(
+        child: ListenableBuilder(
+          listenable: this,
+          builder: (context, _) =>
+              (_opening || message != null) && isFullscreen(context)
+              ? Center(
+                  child: Container(
+                    padding: const EdgeInsets.all(12),
+                    color: Colors.black87,
+                    child: _opening
+                        ? CozyBufferingIndicator(
+                            sample: sampleRate ?? () => cozyCacheRate(player),
+                            requiredRate: requiredRate,
+                          )
+                        : Text(message!, textAlign: TextAlign.center),
+                  ),
+                )
+              : const SizedBox.shrink(),
+        ),
+      ),
+      Material(
+        type: MaterialType.transparency,
+        child: _videoControls(state, player),
+      ),
+      ListenableBuilder(
+        listenable: this,
+        builder: (context, _) {
+          final playback = roomPlayback;
+          if (playback == null || !isFullscreen(context)) {
+            return const SizedBox.shrink();
+          }
+          return ListenableBuilder(
+            listenable: playback.room,
+            builder: (_, _) => playback.inRoom
+                ? ValueListenableBuilder<bool>(
+                    valueListenable: _barVisible,
+                    builder: (_, visible, _) => RoomChat(
+                      room: playback.room,
+                      fullscreen: true,
+                      controlsVisible: visible,
+                    ),
+                  )
+                : const SizedBox.shrink(),
+          );
+        },
+      ),
+    ],
+  );
 
-  Widget _videoControls(VideoState state, CozyPlayer player) {
+  Widget _videoControls(VideoState state, Player player) {
     Widget indicator(BuildContext context) => ListenableBuilder(
       listenable: this,
       builder: (_, _) => _opening || message != null
           ? const SizedBox.shrink()
           : CozyBufferingIndicator(
               sample: sampleRate ?? () => cozyCacheRate(player),
+              requiredRate: requiredRate,
             ),
     );
     final top = <Widget>[
@@ -433,6 +749,16 @@ class CozyDanmaku extends ChangeNotifier {
           builder: (ctx) => Row(
             mainAxisSize: MainAxisSize.min,
             children: [
+              ListenableBuilder(
+                listenable: this,
+                builder: (_, _) => switch (roomPlayback) {
+                  final playback? => RoomButton(
+                    playback: playback,
+                    compact: true,
+                  ),
+                  null => const SizedBox.shrink(),
+                },
+              ),
               if (lines.isNotEmpty)
                 TextButton(
                   onPressed: () => _panel(ctx, player, episodes: true),
@@ -441,6 +767,11 @@ class CozyDanmaku extends ChangeNotifier {
                     style: TextStyle(color: Colors.white),
                   ),
                 ),
+              IconButton(
+                tooltip: '弹幕设置',
+                onPressed: () => _danmakuPanel(ctx),
+                icon: const Icon(Icons.subtitles_outlined, color: Colors.white),
+              ),
               IconButton(
                 tooltip: '播放设置',
                 onPressed: () => _panel(ctx, player),
@@ -451,27 +782,17 @@ class CozyDanmaku extends ChangeNotifier {
         ),
       ),
     ];
-    final fullscreenTop = <Widget>[
-      Builder(
-        builder: (context) => IconButton(
-          tooltip: '退出全屏',
-          icon: const Icon(Icons.arrow_back_ios_new, color: Colors.white),
-          onPressed: () => exitFullscreen(context),
-        ),
-      ),
-      ...top,
-    ];
-    final item = player.interruption.value;
-    final hold = item != null && item.pinned ? item : null;
-    final pinnedTime = hold == null
-        ? null
-        : Text(
-            '${cozyTime(hold.anchor)} / ${cozyTime(hold.total)}',
-            style: const TextStyle(color: Colors.white, fontSize: 12),
-          );
     final timeline = Expanded(
-      child: CozySeekBar(player: player, hold: hold),
+      child: Builder(
+        builder: (context) {
+          final bar = CozySeekBar(player: player);
+          return isFullscreen(context)
+              ? RoomBarVisibility(onChanged: _visibility, child: bar)
+              : bar;
+        },
+      ),
     );
+
     switch (Theme.of(state.context).platform) {
       case TargetPlatform.macOS:
       case TargetPlatform.windows:
@@ -479,7 +800,7 @@ class CozyDanmaku extends ChangeNotifier {
         final buttons = [
           const MaterialDesktopPlayOrPauseButton(),
           const MaterialDesktopVolumeButton(),
-          pinnedTime ?? const MaterialDesktopPositionIndicator(),
+          const MaterialDesktopPositionIndicator(),
           timeline,
           const MaterialDesktopFullscreenButton(),
         ];
@@ -494,7 +815,7 @@ class CozyDanmaku extends ChangeNotifier {
               .copyWith(
                 displaySeekBar: false,
                 bufferingIndicatorBuilder: indicator,
-                topButtonBar: fullscreenTop,
+                topButtonBar: top,
                 bottomButtonBar: buttons,
               ),
           child: MaterialDesktopVideoControls(state),
@@ -502,7 +823,7 @@ class CozyDanmaku extends ChangeNotifier {
       case TargetPlatform.android:
       case TargetPlatform.iOS:
         final buttons = [
-          pinnedTime ?? const MaterialPositionIndicator(),
+          const MaterialPositionIndicator(),
           timeline,
           const MaterialFullscreenButton(),
         ];
@@ -515,15 +836,10 @@ class CozyDanmaku extends ChangeNotifier {
           ),
           fullscreen: kDefaultMaterialVideoControlsThemeDataFullscreen.copyWith(
             backdropColor: const Color(0x55000000),
-            initialBrightness: _levels.brightness.value,
-            onBrightnessChanged: (v) =>
-                _levels.setLevel(sound: false, value: v),
-            initialVolume: _levels.system
-                ? _levels.volume.value
-                : (player.state.volume / 100).clamp(0.0, 1.0),
-            onVolumeChanged: (v) => _levels.system
-                ? _levels.setLevel(sound: true, value: v)
-                : player.setVolume(v * 100),
+            initialBrightness: brightness.value,
+            onBrightnessChanged: (v) => brightness.value = v.clamp(0.0, 1.0),
+            initialVolume: (player.state.volume / 100).clamp(0.0, 1.0),
+            onVolumeChanged: (v) => player.setVolume(v * 100),
             bottomButtonBarMargin: const EdgeInsets.fromLTRB(16, 0, 8, 8),
             primaryButtonBar: [
               IconButton(
@@ -550,7 +866,7 @@ class CozyDanmaku extends ChangeNotifier {
                 ),
               ),
             ],
-            topButtonBar: fullscreenTop,
+            topButtonBar: top,
             displaySeekBar: false,
             bufferingIndicatorBuilder: indicator,
             bottomButtonBar: buttons,
@@ -562,134 +878,83 @@ class CozyDanmaku extends ChangeNotifier {
     }
   }
 
-  Widget onlineSwitch() => ListenableBuilder(
+  Widget button({required bool active}) => ListenableBuilder(
     listenable: this,
-    builder: (_, _) => SwitchListTile(
-      contentPadding: EdgeInsets.zero,
-      title: const Text('联网匹配弹幕'),
-      subtitle: const Text(
-        '片源没有弹幕时，向 360 影视搜索片名，匹配腾讯视频、爱奇艺或优酷的同集弹幕，未找到时再查哔哩哔哩。',
-      ),
-      value: _online,
-      onChanged: _setOnline,
-    ),
-  );
-
-  Widget button({required bool active, bool inSettings = false}) =>
-      ListenableBuilder(
-        listenable: this,
-        builder: (context, _) => comments.isEmpty && _track == null
-            ? Wrap(
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  Text(loading ? '正在加载弹幕…' : status ?? '等待播放'),
-                  if (active &&
-                      !loading &&
-                      status != null &&
-                      (!inSettings || _online))
-                    TextButton(
-                      onPressed: () async {
-                        if (!_online) {
-                          final agree = await showDialog<bool>(
-                            context: context,
-                            builder: (ctx) => AlertDialog(
-                              title: const Text('开启联网匹配弹幕？'),
-                              content: const Text(
-                                '片源没有弹幕时，将片名发给 360 影视搜索，按集匹配腾讯视频、爱奇艺或优酷的弹幕。未找到时再查哔哩哔哩。不会发送播放地址或网盘账号。可在播放设置中关闭。',
-                              ),
-                              actions: [
-                                TextButton(
-                                  onPressed: () => Navigator.pop(ctx, false),
-                                  child: const Text('取消'),
-                                ),
-                                FilledButton(
-                                  onPressed: () => Navigator.pop(ctx, true),
-                                  child: const Text('开启'),
-                                ),
-                              ],
+    builder: (context, _) => comments.isEmpty
+        ? Wrap(
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Text(loading ? '正在加载弹幕…' : status ?? '等待播放'),
+              if (active && !loading && status != null)
+                TextButton(
+                  onPressed: () async {
+                    if (!_online) {
+                      final agree = await showDialog<bool>(
+                        context: context,
+                        builder: (ctx) => AlertDialog(
+                          title: const Text('开启联网弹幕？'),
+                          content: const Text(
+                            '片源没有弹幕时，将片名发给哔哩哔哩、爱奇艺和优酷搜索。腾讯视频、芒果TV 的作品通过优酷检索。集数仅在本机匹配，可在播放设置中关闭。',
+                          ),
+                          actions: [
+                            TextButton(
+                              onPressed: () => Navigator.pop(ctx, false),
+                              child: const Text('取消'),
                             ),
-                          );
-                          if (agree == true) await _setOnline(true);
-                        } else {
-                          await load(supplied: _supplied, inline: _inline);
-                        }
-                      },
-                      child: Text(_online ? '重试弹幕' : '联网匹配弹幕'),
-                    ),
-                ],
-              )
-            : FilterChip(
-                label: Text(
-                  _track?.segmented == true
-                      ? '${_track!.source}弹幕 · 分段加载'
-                      : '${_track?.source ?? "片源"}弹幕 · ${comments.length}',
+                            FilledButton(
+                              onPressed: () => Navigator.pop(ctx, true),
+                              child: const Text('开启'),
+                            ),
+                          ],
+                        ),
+                      );
+                      if (agree == true) await _setOnline(true);
+                    } else if (_manual != null) {
+                      _lastBucket = null;
+                      await _updateWindow(retry: true);
+                    } else {
+                      await load(supplied: _supplied, inline: _inline);
+                    }
+                  },
+                  child: Text(_online ? '重试弹幕' : '联网匹配弹幕'),
                 ),
-                selected: enabled,
-                onSelected: active ? (_) => _toggle() : null,
+              if (active && _canSearch) _searchButton(context),
+            ],
+          )
+        : Wrap(
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              ListenableBuilder(
+                listenable: settings,
+                builder: (_, _) => FilterChip(
+                  label: Text(
+                    '${_matched ? _selected.map((p) => p.label).join("+") : "片源"}弹幕 · ${comments.length}',
+                  ),
+                  selected: settings.visible,
+                  onSelected: active ? settings.setVisible : null,
+                ),
               ),
-      );
+              TextButton(
+                onPressed: active ? () => _danmakuPanel(context) : null,
+                child: const Text('弹幕设置'),
+              ),
+              if (active && _canSearch) _searchButton(context),
+            ],
+          ),
+  );
 
   @override
   void dispose() {
     _disposed = true;
     _request++;
-    _positions?.cancel();
-    _levels.dispose();
-    _client?.close();
+    _mediaRequest++;
+    _duration?.cancel();
+    _position?.cancel();
+    _clock.dispose();
+    settings.dispose();
+    brightness.dispose();
+    _barVisible.dispose();
+    _client.close();
     super.dispose();
   }
-}
-
-class _CommentPainter extends CustomPainter {
-  const _CommentPainter(this.comments, this.position);
-  final List<CozyComment> comments;
-  final int position;
-  static const travel = 7000;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    var start = 0;
-    var end = comments.length;
-    while (start < end) {
-      final mid = (start + end) ~/ 2;
-      if (comments[mid].milliseconds < position - travel) {
-        start = mid + 1;
-      } else {
-        end = mid;
-      }
-    }
-    final lanes = (size.height * .45 ~/ 26).clamp(1, 10);
-    final occupied = <int>{};
-    for (var i = start; i < comments.length && occupied.length < lanes; i++) {
-      final comment = comments[i];
-      if (comment.milliseconds > position) break;
-      final lane = i % lanes;
-      if (!occupied.add(lane)) continue;
-      final text = TextPainter(
-        text: TextSpan(
-          text: comment.text,
-          style: const TextStyle(
-            color: Colors.white,
-            fontSize: 18,
-            shadows: [Shadow(color: Colors.black, blurRadius: 4)],
-          ),
-        ),
-        textDirection: TextDirection.ltr,
-        maxLines: 1,
-      )..layout(maxWidth: size.width * .8);
-      final progress = (position - comment.milliseconds) / travel;
-      text.paint(
-        canvas,
-        Offset(
-          size.width - (size.width + text.width) * progress,
-          12 + lane * 26,
-        ),
-      );
-      text.dispose();
-    }
-  }
-
-  @override
-  bool shouldRepaint(_CommentPainter oldDelegate) =>
-      oldDelegate.comments != comments || oldDelegate.position != position;
 }

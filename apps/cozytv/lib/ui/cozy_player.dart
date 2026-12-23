@@ -1,32 +1,26 @@
 import 'dart:async';
 
-import 'package:flutter/foundation.dart';
 import 'package:media_kit/media_kit.dart';
 
-import '../engine/hls_breaks.dart';
-
-typedef CozyInterruption = ({
-  Duration anchor,
-  Duration total,
-  CozyBreak? range,
-  bool pinned,
-  bool canSeek,
-});
+import 'playback_cache.dart';
 
 bool cozyNetworkReadFailure(String message) => RegExp(
   r'ffurl_read returned (?:0x[f]+c4|-60)|connection timed out|connection reset by peer|network is unreachable|operation timed out',
   caseSensitive: false,
 ).hasMatch(message);
 
+bool quarkMediaExpired(String error) => RegExp(
+  r'\bHTTP(?: error)?\s+412\b|\b412 Precondition Failed\b',
+  caseSensitive: false,
+).hasMatch(error);
+
 /// Keep keyboard, gesture and timeline seeks on the same recovery path.
 class CozyPlayer extends Player {
   CozyPlayer({required this.onFailure, super.platformPlayer}) {
     _errors = stream.error.listen(_handleError);
-    _clock = stream.position.listen(_observe);
-    _length = stream.duration.listen(_durationChanged);
-    _completed = stream.completed.listen((done) {
-      if (done) _clearClock();
-    });
+    _playing = stream.playing.listen((_) => _updateCache());
+    _duration = stream.duration.listen((_) => _updateCache());
+    _completed = stream.completed.listen((_) => _updateCache());
   }
 
   final void Function(String) onFailure;
@@ -35,115 +29,79 @@ class CozyPlayer extends Player {
   Timer? _grace;
   StreamSubscription<Duration>? _buffer;
   Duration? _target;
-
-  late final StreamSubscription<Duration> _clock, _length;
+  late final StreamSubscription<bool> _playing;
   late final StreamSubscription<bool> _completed;
-  final interruption = ValueNotifier<CozyInterruption?>(null);
-  CozyBreaks _breaks = CozyBreaks.empty;
-  Duration? _previous;
-  Duration _total = Duration.zero;
+  late final StreamSubscription<Duration> _duration;
+  PlaybackCache? _cache;
+  int _generation = 0;
 
-  // Retain the original clock for relative seeks, retries and quality changes.
-  // The native position stream stays raw so we can see playback resume.
-  @override
-  PlayerState get state {
-    final raw = super.state;
-    final item = interruption.value;
-    if (item == null || !item.pinned) return raw;
-    return raw.copyWith(position: item.anchor, duration: item.total);
+  void _updateCache() {
+    _cache?.update(
+      paused:
+          !state.playing && !state.completed && state.duration > Duration.zero,
+    );
   }
 
-  void _clearClock() {
-    _previous = null;
-    _total = Duration.zero;
-    interruption.value = null;
-  }
-
-  CozyBreak? _dismissed;
-  void dismissInterruption() {
-    _dismissed = interruption.value?.range;
-    _clearClock();
-  }
-
-  void _durationChanged(Duration duration) {
-    final item = interruption.value;
-    if (item == null || !item.pinned) return;
-    final canSeek = (duration - item.total).abs() <= const Duration(seconds: 2);
-    if (canSeek != item.canSeek) {
-      interruption.value = (
-        anchor: item.anchor,
-        total: item.total,
-        range: item.range,
-        pinned: true,
-        canSeek: canSeek,
-      );
-    }
-  }
-
-  void _observe(Duration position) {
-    final raw = super.state;
-    if (position.isNegative) return;
-    if (_target != null || raw.completed) {
-      _previous = null;
-      return;
-    }
-    final previous = _previous;
-    _previous = position;
-    final item = interruption.value;
-    if (item != null && item.pinned) {
-      _durationChanged(raw.duration);
-      // A short insert can have its own duration. Do not mistake the
-      // insert's clock reaching the same second for the main video returning.
-      if (interruption.value?.canSeek != true ||
-          position < item.anchor - const Duration(seconds: 2)) {
-        return;
-      }
-    } else if (previous != null &&
-        _total > previous &&
-        previous - position >= const Duration(seconds: 10) &&
-        position <= const Duration(seconds: 5)) {
-      interruption.value = (
-        anchor: previous,
-        total: _total,
-        range: _breaks.at(previous, _total, reset: true),
-        pinned: true,
-        canSeek: (raw.duration - _total).abs() <= const Duration(seconds: 2),
-      );
-      return;
-    }
-    _total = raw.duration;
-    final range = _breaks.at(position, _total, reset: false);
-    if (_dismissed != range) _dismissed = null;
-    interruption.value = range == null || range == _dismissed
-        ? null
-        : (
-            anchor: range.start,
-            total: _total,
-            range: range,
-            pinned: false,
-            canSeek: true,
-          );
+  void _closeCache() {
+    _generation++;
+    _cache?.dispose();
+    _cache = null;
   }
 
   @override
-  Future<void> open(
-    Playable playable, {
-    bool play = true,
-    CozyBreaks breaks = CozyBreaks.empty,
-  }) {
-    resetSeek();
-    _clearClock();
-    _dismissed = null;
-    _breaks = breaks;
-    return super.open(playable, play: play);
+  Future<void> open(Playable playable, {bool play = true}) async {
+    _closeCache();
+    final generation = _generation;
+    final native = platform;
+    final cache = native is NativePlayer ? PlaybackCache.native(native) : null;
+    await cache?.prepare();
+    if (_generation != generation) return;
+    await super.open(playable, play: play);
+    if (_generation != generation) return;
+    _cache = cache;
+    _updateCache();
   }
 
   @override
   Future<void> stop() {
-    resetSeek();
-    _clearClock();
-    _breaks = CozyBreaks.empty;
+    _closeCache();
     return super.stop();
+  }
+
+  // The local range reader can retry a stalled segment. mpv's default
+  // five-second timeout would tear down the socket before that retry.
+  bool _originalBuffer = false;
+  Future<void> configureOriginalBuffer(bool enable) async {
+    final native = platform;
+    if (native is! NativePlayer || enable == _originalBuffer) return;
+    _originalBuffer = enable;
+    for (final option in {
+      'network-timeout': enable ? '40' : '5',
+      'cache-pause-wait': enable ? '3' : '1',
+    }.entries) {
+      try {
+        await native.setProperty('options/${option.key}', option.value);
+      } catch (_) {
+        // An older player can still play with its default cache.
+      }
+    }
+  }
+
+  // Intercept transport controls at the common entry point for the slider,
+  // gestures, keyboard shortcuts and the media_kit buttons.
+  bool Function()? roomAllowsPlay;
+  bool Function(Duration)? roomAllowsSeek;
+
+  @override
+  Future<void> play() async {
+    if (roomAllowsPlay?.call() != false) await super.play();
+  }
+
+  @override
+  Future<void> playOrPause() async {
+    if (state.playing || roomAllowsPlay?.call() != false) {
+      await super.playOrPause();
+    }
   }
 
   Duration get retryPosition => _target ?? state.position;
@@ -160,15 +118,18 @@ class CozyPlayer extends Player {
 
   @override
   Future<void> seek(Duration duration) async {
+    if (roomAllowsSeek?.call(duration) != false) await seekLocal(duration);
+  }
+
+  Future<void> seekLocal(Duration duration) async {
     final end = state.duration;
-    if (end <= Duration.zero || interruption.value?.canSeek == false) return;
+    if (end <= Duration.zero) return;
     final target = duration < Duration.zero
         ? Duration.zero
         : duration > end
         ? end
         : duration;
     resetSeek();
-    _clearClock();
     _target = target;
     _monitor(target, '跳转后长时间没有缓冲进展，请重试或降低清晰度');
     try {
@@ -220,10 +181,11 @@ class CozyPlayer extends Player {
       return;
     }
     if (_target != null) {
-      if (RegExp(
-        r'unsupported codec|invalid data found|HTTP (403|404|410)',
-        caseSensitive: false,
-      ).hasMatch(error)) {
+      if (quarkMediaExpired(error) ||
+          RegExp(
+            r'unsupported codec|invalid data found|HTTP (403|404|410)',
+            caseSensitive: false,
+          ).hasMatch(error)) {
         onFailure(error);
         resetSeek();
       }
@@ -245,10 +207,10 @@ class CozyPlayer extends Player {
   @override
   Future<void> dispose() async {
     resetSeek();
-    await _clock.cancel();
-    await _length.cancel();
+    _closeCache();
+    await _playing.cancel();
     await _completed.cancel();
-    interruption.dispose();
+    await _duration.cancel();
     await _errors.cancel();
     await super.dispose();
   }

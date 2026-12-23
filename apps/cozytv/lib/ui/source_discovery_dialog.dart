@@ -1,7 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../engine/source_discovery.dart';
-import 'repository_settings.dart';
 
 class SourceDiscoveryDialog extends StatefulWidget {
   const SourceDiscoveryDialog({
@@ -69,6 +68,7 @@ class _SourceDiscoveryDialogState extends State<SourceDiscoveryDialog> {
             LinearProgressIndicator(value: _progress),
             const SizedBox(height: 16),
             Text(_message),
+            Text('本次检查 ${widget.repositories.length} 个仓库及已有目录'),
             const SizedBox(height: 16),
             const Text('通过抽样检测的源才会导入。取消不导入；原有源不会被清空。检测可访问不代表已经解码播放。'),
           ],
@@ -94,24 +94,20 @@ class _SourceDiscoveryDialogState extends State<SourceDiscoveryDialog> {
 }
 
 class RepositoryConfigDialog extends StatefulWidget {
-  const RepositoryConfigDialog({
-    super.key,
-    required this.initial,
-    this.edit = false,
-  });
-  final bool edit;
-  final RepositorySettings initial;
-
+  const RepositoryConfigDialog({super.key, required this.initial});
+  final List<String> initial;
   @override
   State<RepositoryConfigDialog> createState() => _RepositoryConfigDialogState();
 }
 
 class _RepositoryConfigDialogState extends State<RepositoryConfigDialog> {
-  late final _input = TextEditingController(
-    text: widget.initial.custom.join('\n'),
-  );
-  late final _disabled = {...widget.initial.disabled};
+  late final TextEditingController _input;
   String? _error;
+  @override
+  void initState() {
+    super.initState();
+    _input = TextEditingController(text: widget.initial.join('\n'));
+  }
 
   @override
   void dispose() {
@@ -121,109 +117,74 @@ class _RepositoryConfigDialogState extends State<RepositoryConfigDialog> {
 
   void _submit() {
     try {
-      final custom = <String>{};
-      for (final line in _input.text.split('\n')) {
-        if (line.trim().isEmpty) continue;
-        final uri = cozyRepositoryUri(line);
-        if (RepositorySettings.builtIns.containsValue(uri)) {
-          throw const FormatException('该地址已在内置仓库中，请使用上方开关');
-        }
-        custom.add(uri.toString());
-      }
+      final lines = _input.text
+          .split('\n')
+          .map((s) => s.trim())
+          .where((s) => s.isNotEmpty)
+          .toList();
+      final custom =
+          lines.map((line) => cozyRepositoryUri(line).toString()).toSet()
+            ..removeAll(cozyBuiltInRepositories);
       if (custom.length > cozyCustomRepositoryLimit) {
-        throw const FormatException('最多添加 10 个自定义仓库');
+        throw const FormatException('最多添加 $cozyCustomRepositoryLimit 个自定义仓库文件');
       }
-      final settings = RepositorySettings(
-        disabled: _disabled,
-        custom: custom.toList(),
-        confirmed: true,
-      );
-      if (!widget.edit && settings.active.isEmpty) {
-        throw const FormatException('请启用至少一个仓库，或添加自定义仓库');
-      }
-      Navigator.pop(context, settings);
-    } on FormatException catch (e) {
-      setState(() => _error = e.message);
+      Navigator.pop(context, custom.toList());
+    } catch (e) {
+      setState(() => _error = e is FormatException ? e.message : '地址无效');
     }
   }
 
   @override
-  Widget build(BuildContext context) {
-    final entries = RepositorySettings.builtIns.entries;
-    final count = entries.where((e) => !_disabled.contains(e.key)).length;
-    return AlertDialog(
-      title: const Text('GitHub 公开源配置'),
-      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
-      content: SizedBox(
-        width: 500,
-        child: SingleChildScrollView(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                '内置仓库 · 已启用 $count/${entries.length}',
-                style: Theme.of(context).textTheme.titleSmall,
+  Widget build(BuildContext context) => AlertDialog(
+    title: const Text('高级设置'),
+    content: SizedBox(
+      width: 560,
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ExpansionTile(
+              tilePadding: EdgeInsets.zero,
+              title: Text('内置仓库（${cozyBuiltInRepositories.length}）'),
+              subtitle: const Text('始终参与手动发现和自动维护'),
+              children: [
+                for (final url in cozyBuiltInRepositories)
+                  ListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(Uri.parse(url).pathSegments.take(2).join('/')),
+                    subtitle: SelectableText(
+                      Uri.parse(url).pathSegments.skip(2).join('/'),
+                    ),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            const Text(
+              '可额外添加 $cozyCustomRepositoryLimit 个 GitHub 配置文件，每行一个。仅添加可信地址，手动发现时部分规则会运行脚本。留空保存即可恢复为仅使用内置仓库。',
+            ),
+            const SizedBox(height: 16),
+            TextField(
+              controller: _input,
+              minLines: 3,
+              maxLines: 6,
+              decoration: InputDecoration(
+                labelText: '自定义仓库（可选）',
+                errorMaxLines: 3,
+                errorText: _error,
+                border: const OutlineInputBorder(),
               ),
-              for (final entry in entries)
-                SwitchListTile(
-                  key: ValueKey('repo-${entry.key}'),
-                  contentPadding: EdgeInsets.zero,
-                  dense: true,
-                  title: Text(entry.value.pathSegments.take(2).join('/')),
-                  subtitle: Text(entry.value.pathSegments.skip(2).join('/')),
-                  value: !_disabled.contains(entry.key),
-                  onChanged: (value) => setState(() {
-                    if (value) {
-                      _disabled.remove(entry.key);
-                    } else {
-                      _disabled.add(entry.key);
-                    }
-                    _error = null;
-                  }),
-                ),
-              TextButton.icon(
-                icon: const Icon(Icons.restore),
-                label: const Text('恢复默认仓库'),
-                onPressed: count == entries.length
-                    ? null
-                    : () => setState(() {
-                        _disabled.clear();
-                        _error = null;
-                      }),
-              ),
-              const Text('内置仓库随版本更新。停用不删除已导入的源，恢复默认会保留自定义仓库。'),
-              const SizedBox(height: 18),
-              TextField(
-                controller: _input,
-                minLines: 2,
-                maxLines: 6,
-                autocorrect: false,
-                keyboardType: TextInputType.multiline,
-                decoration: InputDecoration(
-                  labelText: '自定义仓库',
-                  hintText: '每行一个 GitHub 文件地址，最多 10 个',
-                  errorText: _error,
-                  errorMaxLines: 3,
-                  border: const OutlineInputBorder(),
-                ),
-              ),
-              const SizedBox(height: 10),
-              const Text('发现和后台维护使用同一清单。部分规则会运行脚本，请只启用可信仓库。'),
-            ],
-          ),
+            ),
+          ],
         ),
       ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: const Text('取消'),
-        ),
-        FilledButton(
-          onPressed: _submit,
-          child: Text(widget.edit ? '保存配置' : '开始发现'),
-        ),
-      ],
-    );
-  }
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.pop(context),
+        child: const Text('取消'),
+      ),
+      FilledButton(onPressed: _submit, child: const Text('保存配置')),
+    ],
+  );
 }
