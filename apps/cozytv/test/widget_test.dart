@@ -573,6 +573,50 @@ void main() {
   );
 
   testWidgets(
+    'TV recommendation retries the small poster with Douban headers',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      const large = 'https://img3.doubanio.com/large.jpg';
+      const small = 'https://img3.doubanio.com/small.jpg';
+      final service = CozyDoubanRecommendations(
+        client: MockClient(
+          (_) async => http.Response(
+            jsonEncode({
+              'subject_collection_items': [
+                {
+                  'id': '1',
+                  'title': 'TV',
+                  'pic': {'large': large, 'normal': small},
+                },
+              ],
+            }),
+            200,
+          ),
+        ),
+      )..category = DoubanCategory.tv;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: CozyHome(cloudCatalog: testCatalog(), recommendations: service),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final primary = tester.widget<Image>(find.byType(Image).first);
+      expect((primary.image as CozyNetworkImage).url, large);
+      final fallback = primary.errorBuilder!(
+        tester.element(find.byType(Image).first),
+        StateError('offline'),
+        null,
+      );
+      await tester.pumpWidget(MaterialApp(home: fallback));
+      await tester.pumpAndSettle();
+      final retry =
+          tester.widget<Image>(find.byType(Image)).image as CozyNetworkImage;
+      expect(retry.url, small);
+      expect(retry.headers, CozyDoubanRecommendations.posterHeaders);
+    },
+  );
+
+  testWidgets(
     'recommendation Image uses image CDN headers, not Dart defaults',
     (tester) async {
       SharedPreferences.setMockInitialValues({});
@@ -639,6 +683,50 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('添加内容源'), findsOneWidget);
       expect(find.text('发现并导入可用源'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'home starts with recent releases and supports switching and refreshing on mobile',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      tester.view.physicalSize = const Size(375, 812);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      var requests = 0;
+      final api = CozyDoubanRecommendations(
+        client: MockClient((request) async {
+          requests++;
+          if (request.url.host == 'movie.douban.com') {
+            return http.Response(
+              '{"subjects":[{"id":"a","title":"general"}]}',
+              200,
+            );
+          }
+          return http.Response(
+            '{"subject_collection_items":[{"id":"b","title":"recent","year":"2026","release_date":"06.23"}]}',
+            200,
+          );
+        }),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: CozyHome(cloudCatalog: testCatalog(), recommendations: api),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('2026.06.23'), findsOneWidget);
+      await tester.tap(find.byTooltip('刷新推荐'));
+      await tester.pumpAndSettle();
+      expect(requests, 2);
+      await tester.tap(find.text('近期热门').first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('综合推荐').last);
+      await tester.pumpAndSettle();
+      expect(find.text('general'), findsOneWidget);
+      expect(find.text('recent'), findsNothing);
+      expect(requests, 3);
     },
   );
 

@@ -108,6 +108,32 @@ int _seconds(Object? v) {
 Iterable<Map> _maps(dynamic items) =>
     items is List ? items.whereType<Map>() : const <Map>[];
 String _text(Object? s) => s is String ? s.trim() : '';
+
+// Variety search results are newest first. itemNumber is the position
+// in that result, not an episode number. Keep the issue and part together.
+final _issueMark = RegExp(
+  r'第\s*([0-9零〇一二两三四五六七八九十百]+)\s*期'
+  r'(?:\s*[（(【\[]?\s*(加更版?|会员版|彩蛋|先导片?|预告|花絮|上|中|下)[）)】\]]?)?',
+);
+typedef _Issue = ({int number, String part});
+
+_Issue? _issue(String label) {
+  final match = _issueMark.firstMatch(cozyHalfWidth(label));
+  if (match == null) return null;
+  final number = CozyEpisodeMatch.parse('第${match[1]}期').number;
+  return number == null ? null : (number: number, part: match[2] ?? '');
+}
+
+String? _issueDate(String raw) {
+  final match = RegExp(r'^((?:19|20)\d\d)[-./]?(\d\d)[-./]?(\d\d)(?!\d)')
+      .firstMatch(raw);
+  if (match == null) return null;
+  final text = '${match[1]}-${match[2]}-${match[3]}';
+  return DateTime.tryParse(text)?.toIso8601String().startsWith(text) == true
+      ? text
+      : null;
+}
+
 List<CozyComment> _messages(Iterable<Map> rows, String timeKey) {
   final result = _RankedComments();
   for (final item in rows.take(5000)) {
@@ -141,7 +167,8 @@ class _Platforms {
       headers: {'User-Agent': _ua, ...headers},
       onSetCookies: cookies,
       body: body,
-      limit: 4 * 1024 * 1024,
+      // A multi-season variety search includes the videos of every season.
+      limit: (uri.host == 'search.video.iqiyi.com' ? 8 : 4) * 1024 * 1024,
       timeout: const Duration(seconds: 7),
     );
     if (r.$1 != 200) throw StateError('平台暂不可用');
@@ -172,13 +199,18 @@ class _Platforms {
     for (final row in _maps(data['docinfos'])) {
       final d = row['albumDocInfo'];
       if (d is! Map || d['siteId'] != 'iqiyi') continue;
-      if (RegExp(r'^(片花|资讯|娱乐|短视频|预告)(,|$)').hasMatch(_text(d['channel']))) {
+      final channel = _text(d['channel']).split(',').first;
+      if (_int(d['videoDocType']) == 2 ||
+          const {'片花', '资讯', '娱乐', '短视频', '预告', '原创'}.contains(channel)) {
         continue;
       }
       final id = 'iqiyi:${d['albumId']}';
       final name = _text(d['albumTitle']);
       if (name.isEmpty || _int(d['albumId']) <= 0) continue;
-      final eps = _iqEpisodes(d['videoinfos'], false);
+      final variety = channel == '综艺';
+      final eps = variety
+          ? _iqVariety(d['videoinfos'])
+          : _iqEpisodes(d['videoinfos'], false);
       if (eps.isEmpty) continue;
       _remember(id, eps);
       final year = RegExp(r'^(?:19|20)\d\d')
@@ -187,7 +219,10 @@ class _Platforms {
       result.add((
         id: id,
         title: name,
-        description: [?year, if (count > 1) '$count 集'].join(' · '),
+        description: [
+          ?year,
+          if (count > 1) variety ? '$count 段' : '$count 集',
+        ].join(' · '),
       ));
     }
     return result;
@@ -261,6 +296,64 @@ class _Platforms {
   bool _validVid(Object? id) =>
       id is String && RegExp(r'^[\w=-]{3,80}$').hasMatch(id);
 
+  List<DanmakuEpisode> _iqVariety(dynamic items) {
+    final episodes = <String, DanmakuEpisode>{};
+    for (final row in _maps(items)) {
+      final id = _int(row['tvId']);
+      if (id <= 0 || episodes.containsKey('$id')) continue;
+      final titles = [
+        for (final key in [
+          'itemshortTitle',
+          'subTitle',
+          'subtitle',
+          'itemTitle',
+        ])
+          if (_text(row[key]).isNotEmpty) cozyHalfWidth(_text(row[key])),
+      ];
+      final date =
+          _issueDate('${row['year']}') ??
+          _issueDate(_text(row['initialIssueTime']));
+      final labels = titles.where(_issueMark.hasMatch).toList();
+      final named =
+          labels
+              .where((s) => _issueMark.firstMatch(s)?[2] != null)
+              .firstOrNull ??
+          labels.firstOrNull;
+      final issue = named == null ? null : _issue(named);
+      final detail = named == null
+          ? titles.firstOrNull ?? ''
+          : named
+                .substring(_issueMark.firstMatch(named)!.end)
+                .replaceFirst(RegExp(r'^[\s:：·-]+'), '');
+      if (issue == null && date == null && detail.isEmpty) continue;
+      episodes['$id'] = DanmakuEpisode.platform(
+        DanmakuPlatform.iqiyi,
+        '$id',
+        issue == null ? date ?? '节目' : '第${issue.number}期${issue.part}',
+        subtitle: [
+          if (issue != null && date != null) date,
+          if (detail.isNotEmpty) detail,
+        ].join(' · '),
+        seconds: _seconds(row['timeLength']),
+        isVariety: true,
+      );
+    }
+    return episodes.values.toList()..sort((a, b) {
+      final x = _issue(a.title), y = _issue(b.title);
+      final order = (x?.number ?? 10000).compareTo(y?.number ?? 10000);
+      if (order != 0) return order;
+      int part(String? value) => switch (value) {
+        '' => 0,
+        '上' => 1,
+        '中' => 2,
+        '下' => 3,
+        _ => 4,
+      };
+      final split = part(x?.part).compareTo(part(y?.part));
+      return split != 0 ? split : a.label.compareTo(b.label);
+    });
+  }
+
   List<DanmakuEpisode> _iqEpisodes(dynamic items, bool full) => [
     for (final row in _maps(items))
       if (_int(row['tvId']) > 0 &&
@@ -271,7 +364,7 @@ class _Platforms {
           DanmakuPlatform.iqiyi,
           '${row['tvId']}',
           '${row['itemNumber'] ?? row['order'] ?? '正片'}',
-          subtitle: _text(row['subtitle']),
+          subtitle: _text(row['subtitle'] ?? row['subTitle']),
           seconds: _seconds(row[full ? 'duration' : 'timeLength']),
         ),
   ];
@@ -282,7 +375,9 @@ class _Platforms {
     try {
       switch (DanmakuPlatform.forShow(id)) {
         case DanmakuPlatform.iqiyi:
-          if (fallback.length == 1) return fallback;
+          if (fallback.length == 1 || fallback.firstOrNull?.isVariety == true) {
+            return fallback;
+          }
           final data = await _json(
             Uri.https('pcw-api.iqiyi.com', '/albums/album/avlistinfo', {
               'aid': cid,

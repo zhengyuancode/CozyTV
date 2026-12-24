@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 
@@ -86,13 +87,13 @@ Future<(int, List<int>)> readCloudResponse(
 
   final response = await client.send(request).timeout(remaining());
   final stream = StreamIterator(response.stream);
-  final bytes = <int>[];
+  final bytes = BytesBuilder(copy: false);
   try {
     while (await stream.moveNext().timeout(remaining())) {
       if (bytes.length + stream.current.length > limit) {
         throw const FormatException('网盘响应超过大小上限');
       }
-      bytes.addAll(stream.current);
+      bytes.add(stream.current);
     }
   } finally {
     unawaited(stream.cancel().catchError((Object _) {}));
@@ -100,5 +101,5 @@ Future<(int, List<int>)> readCloudResponse(
   if (response.statusCode == 200) {
     onSetCookies?.call(response.headersSplitValues['set-cookie'] ?? const []);
   }
-  return (response.statusCode, bytes);
+  return (response.statusCode, bytes.takeBytes());
 }

@@ -688,6 +688,55 @@ class _CozyHomeState extends State<CozyHome> {
     );
   }
 
+  Widget _recommendationFilters(CozyDoubanRecommendations service) => Row(
+    children: [
+      Expanded(
+        child: SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: Row(
+            children: [
+              for (final category in DoubanCategory.values)
+                Padding(
+                  padding: const EdgeInsets.only(right: 8),
+                  child: ChoiceChip(
+                    label: Text(category.label),
+                    showCheckmark: false,
+                    selected: category == service.category,
+                    onSelected: (selected) {
+                      if (!selected) return;
+                      service.category = category;
+                      _page = null;
+                      _loadRecommendations();
+                    },
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+      const SizedBox(width: 8),
+      DropdownButton<DoubanFeed>(
+        value: service.feed,
+        underline: const SizedBox.shrink(),
+        items: [
+          for (final feed in DoubanFeed.values)
+            DropdownMenuItem(value: feed, child: Text(feed.label)),
+        ],
+        onChanged: (feed) {
+          if (feed == null || feed == service.feed) return;
+          service.feed = feed;
+          _page = null;
+          _loadRecommendations();
+        },
+      ),
+      IconButton(
+        tooltip: '刷新推荐',
+        onPressed: _loading ? null : () => _loadRecommendations(refresh: true),
+        icon: const Icon(Icons.refresh),
+      ),
+    ],
+  );
+
   Widget _recommendationGrid(List<CozyRecommendation> items) => LayoutBuilder(
     builder: (context, constraints) {
       var columns = (constraints.maxWidth / 155).ceil().clamp(1, 8);
@@ -713,6 +762,10 @@ class _CozyHomeState extends State<CozyHome> {
             key: ValueKey('recommendation-${movie.id}'),
             title: movie.title,
             poster: movie.poster,
+            posterLookup: movie.fallbackPoster.isEmpty
+                ? null
+                : () => Future.value(movie.fallbackPoster),
+            posterBadge: movie.releaseLabel,
             badge: movie.rating.isEmpty ? '豆瓣推荐' : '豆瓣 ${movie.rating}',
             headers: CozyDoubanRecommendations.posterHeaders,
             onTap: () {
@@ -1158,32 +1211,7 @@ class _CozyHomeState extends State<CozyHome> {
                             if (!keyboard) ...[
                               if (_recommendations
                                   case final CozyDoubanRecommendations service)
-                                SingleChildScrollView(
-                                  scrollDirection: Axis.horizontal,
-                                  child: Row(
-                                    children: [
-                                      for (final category
-                                          in DoubanCategory.values)
-                                        Padding(
-                                          padding: const EdgeInsets.only(
-                                            right: 8,
-                                          ),
-                                          child: ChoiceChip(
-                                            label: Text(category.label),
-                                            showCheckmark: false,
-                                            selected:
-                                                category == service.category,
-                                            onSelected: (selected) {
-                                              if (!selected) return;
-                                              service.category = category;
-                                              _page = null;
-                                              _loadRecommendations();
-                                            },
-                                          ),
-                                        ),
-                                    ],
-                                  ),
-                                ),
+                                _recommendationFilters(service),
                               if (_loading) const LinearProgressIndicator(),
                               if (_recommendationError != null)
                                 Padding(

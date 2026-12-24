@@ -162,6 +162,7 @@ typedef DanmakuShow = ({String id, String title, String description});
 class DanmakuEpisode {
   DanmakuEpisode._(Map row)
     : platform = DanmakuPlatform.bili,
+      isVariety = false,
       album = '',
       cid = '${row['cid']}',
       title = '${row['title'] ?? ''}'.trim(),
@@ -174,17 +175,29 @@ class DanmakuEpisode {
     this.title, {
     this.subtitle = '',
     this.album = '',
+    this.isVariety = false,
     int seconds = 0,
   }) : timeline = CozyTimeline(durationMs: seconds > 0 ? seconds * 1000 : null);
   final DanmakuPlatform platform;
+  final bool isVariety;
   final String album;
   final String cid, title, subtitle;
   final CozyTimeline timeline;
 
-  int? get number =>
-      CozyEpisodeMatch.parse(title).number ??
-      int.tryParse(title) ??
-      CozyEpisodeMatch.parse(subtitle).number;
+  int? get number => isVariety
+      ? _issue(title)?.number
+      : CozyEpisodeMatch.parse(title).number ??
+            int.tryParse(title) ??
+            CozyEpisodeMatch.parse(subtitle).number;
+
+  bool canMergeWith(DanmakuEpisode other) {
+    if (isVariety || other.isVariety) {
+      final a = _issue(title), b = _issue(other.title);
+      return a != null && a == b;
+    }
+    return number == null || other.number == null || number == other.number;
+  }
+
   bool get conflictingNumber {
     final n = CozyEpisodeMatch.parse(title).number ?? int.tryParse(title);
     final explicit = RegExp(r'^第[一二三四五六七八九十百0-9]+[集话期]').hasMatch(subtitle)
@@ -204,6 +217,15 @@ class DanmakuEpisode {
   bool matches(String filter) {
     final raw = cozyHalfWidth(filter).trim();
     if (raw.isEmpty) return true;
+    if (isVariety) {
+      final date = _issueDate(raw);
+      if (date != null) return label.contains(date);
+      final issue = _issue(raw);
+      if (issue != null && _issueMark.firstMatch(raw)![0] == raw) {
+        return issue.number == number &&
+            (issue.part.isEmpty || issue.part == _issue(title)?.part);
+      }
+    }
     final numberOnly = RegExp(
       r'^(?:第|ep?|episode|#)?\s*[零〇一二两兩三四五六七八九十百千0-9]+\s*[集话話回期]?$',
       caseSensitive: false,
@@ -214,10 +236,7 @@ class DanmakuEpisode {
           int.tryParse(raw) ??
           CozyEpisodeMatch.parse('第$raw集').number;
       if (number == null) return raw == title;
-      return (CozyEpisodeMatch.parse(title).number ??
-              int.tryParse(title) ??
-              CozyEpisodeMatch.parse(subtitle).number) ==
-          number;
+      return this.number == number;
     }
     final text = cozyTitleKey(raw);
     return text.isNotEmpty && cozyTitleKey(label).contains(text);
@@ -602,8 +621,20 @@ class CozyDanmakuClient {
     int relevance(DanmakuShow s) => key.titleRank(term, s.title);
     // Preserve the provider's relevance order for equally ranked hits.
     final groups = [<DanmakuShow>[], <DanmakuShow>[], <DanmakuShow>[]];
+    final query = cozyTitleKey(term);
     for (final show in list) {
-      groups[relevance(show)].add(show);
+      final rank = relevance(show);
+      if (rank == 0) {
+        final name = cozyTitleKey(show.title);
+        if (query.isEmpty ||
+            (!name.contains(query) && !cozyFuzzySearch(term, show.title)) ||
+            RegExp(r'解说|片段|预告|花絮|剪辑|混剪|精华|解读|盘点|reaction')
+                .hasMatch(name.replaceFirst(query, '')) ||
+            name.length > query.length + 16) {
+          continue;
+        }
+      }
+      groups[rank].add(show);
     }
     return groups.reversed.expand((g) => g).toList();
   }
@@ -616,6 +647,44 @@ class CozyDanmakuClient {
     return _platforms.open(episode, positionMs);
   }
 
+  // Older builds saved iQiyi list positions as titles, including for
+  // reverse-ordered variety albums. Only repair a proven album by video ID.
+  Future<DanmakuEpisode?> recheckIqiyi(
+    DanmakuEpisode saved,
+    String title,
+    String episode,
+  ) async {
+    if (saved.platform != DanmakuPlatform.iqiyi ||
+        saved.subtitle.isNotEmpty ||
+        int.tryParse(saved.title) == null ||
+        !validTitle(title) ||
+        RegExp(
+          r'\.(mkv|mp4|avi|m3u8|mov|ts)$',
+          caseSensitive: false,
+        ).hasMatch(title.trim())) {
+      return saved;
+    }
+    for (final show in await _platforms.searchIqiyi(title.trim())) {
+      final rows = _platforms._fallback[show.id];
+      if (rows == null || !rows.any((e) => e.isVariety && e.cid == saved.cid)) {
+        continue;
+      }
+      // Do not reinterpret a manually chosen different show or guess which
+      // half an old numeric video name referred to.
+      if (!cozyTitleMatches(title, show.title)) return null;
+      final raw = cozyHalfWidth(episode).trim();
+      final issue = _issueMark.firstMatch(raw)?[0] == raw ? _issue(raw) : null;
+      final date = _issueDate(raw);
+      if (issue == null && date == null) return null;
+      final match = rows.where(
+        (e) =>
+            issue != null ? _issue(e.title) == issue : e.label.contains(date!),
+      );
+      return match.length == 1 ? match.single : null;
+    }
+    return saved;
+  }
+
   Future<List<DanmakuTrack>> matchTracks(
     String title,
     String episode, {
@@ -626,7 +695,20 @@ class CozyDanmakuClient {
     String line = '',
   }) async {
     final term = title.trim();
-    final key = CozyEpisodeMatch.parse(episode, title: term, line: line);
+    final raw = cozyHalfWidth(episode).trim();
+    final issue = _issueMark.firstMatch(raw)?[0] == raw ? _issue(raw) : null;
+    final date = RegExp(r'^\d{4}[-./]?\d{2}[-./]?\d{2}$').hasMatch(raw)
+        ? _issueDate(raw)
+        : null;
+    final key = CozyEpisodeMatch.parse(
+      date != null
+          ? ''
+          : issue == null
+          ? episode
+          : '第${issue.number}期',
+      title: term,
+      line: line,
+    );
     if (!validTitle(term) || key.unsafe) return [];
     final shows = await catalog(term, platforms);
     final result = await Future.wait(
@@ -651,12 +733,20 @@ class CozyDanmakuClient {
         try {
           final eps = await episodes(candidates.single.id)
               .timeout(const Duration(seconds: 10));
-          final matches = eps.where(
-            (e) => key.matchesRow({
+          final matches = eps.where((e) {
+            if (e.isVariety) {
+              if (date != null) return e.label.contains(date);
+              final actual = _issue(e.title);
+              if (actual == null) return false;
+              if (issue != null) return issue == actual;
+              return actual.part.isEmpty && actual.number == key.number;
+            }
+            if (issue?.part.isNotEmpty == true || date != null) return false;
+            return key.matchesRow({
               'title': e.title,
               'long_title': e.subtitle,
-            }, single: eps.length == 1),
-          );
+            }, single: eps.length == 1);
+          });
           if (matches.length != 1) return null;
           final ep = matches.single;
           final expected = ep.timeline.durationMs;

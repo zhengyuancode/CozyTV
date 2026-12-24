@@ -333,6 +333,7 @@ class CozyDanmaku extends ChangeNotifier {
             'album': e.album,
             'title': e.title,
             'subtitle': e.subtitle,
+            if (e.platform == DanmakuPlatform.iqiyi) 'variety': e.isVariety,
             'seconds': (e.timeline.durationMs ?? 0) ~/ 1000,
           },
     ],
@@ -369,6 +370,7 @@ class CozyDanmaku extends ChangeNotifier {
           status = '联网弹幕已关闭';
           return;
         }
+        var uncertainIssue = false;
         for (final row in tracks.whereType<Map>().take(5)) {
           final p = DanmakuPlatform.values
               .where((p) => p.name == row['p'])
@@ -383,14 +385,24 @@ class CozyDanmaku extends ChangeNotifier {
             continue;
           }
           try {
-            final ep = DanmakuEpisode.platform(
+            var ep = DanmakuEpisode.platform(
               p,
               id,
               row['title'],
               album: album,
               subtitle: row['subtitle'],
+              isVariety: row['variety'] == true,
               seconds: row['seconds'],
             );
+            if (p == DanmakuPlatform.iqiyi && !row.containsKey('variety')) {
+              final checked = await _client.recheckIqiyi(ep, _title, _episode);
+              if (request != _request) return;
+              if (checked == null) {
+                uncertainIssue = true;
+                continue;
+              }
+              ep = checked;
+            }
             final track = await _client.track(ep, positionMs);
             if (request != _request) return;
             _tracks[p] = track;
@@ -401,7 +413,7 @@ class CozyDanmaku extends ChangeNotifier {
         }
         if (_localSelection.isEmpty) {
           restoreFailed = true;
-          status = '原弹幕暂不可用，请重新选择';
+          status = uncertainIssue ? '旧版弹幕无法确认期数，请按日期或上下集重新选择' : '原弹幕暂不可用，请重新选择';
           return;
         }
         _matched = true;
@@ -523,11 +535,7 @@ class CozyDanmaku extends ChangeNotifier {
       _localSelection.clear();
       _tracks.clear();
     } else {
-      final n = choice.episode.number;
-      _tracks.removeWhere(
-        (p, t) =>
-            n != null && t.episode.number != null && t.episode.number != n,
-      );
+      _tracks.removeWhere((p, t) => !choice.episode.canMergeWith(t.episode));
       _localSelection.retainAll(_tracks.keys);
     }
     _tracks[choice.episode.platform] = choice.track;

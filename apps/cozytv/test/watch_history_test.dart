@@ -238,6 +238,7 @@ void main() {
   test('ratings and cache are isolated by Douban category', () async {
     final calls = <String>[];
     final client = CozyDoubanRecommendations(
+      feed: DoubanFeed.general,
       client: MockClient((r) async {
         final q = r.url.queryParameters;
         calls.add('${q['type']}/${q['tag']}');
