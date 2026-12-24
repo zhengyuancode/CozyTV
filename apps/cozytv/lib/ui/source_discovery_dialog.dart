@@ -59,6 +59,7 @@ class _SourceDiscoveryDialogState extends State<SourceDiscoveryDialog> {
   Widget build(BuildContext context) => PopScope(
     canPop: false,
     child: AlertDialog(
+      scrollable: true,
       title: const Text('发现并导入可用源'),
       content: SizedBox(
         width: 440,
@@ -68,6 +69,11 @@ class _SourceDiscoveryDialogState extends State<SourceDiscoveryDialog> {
             LinearProgressIndicator(value: _progress),
             const SizedBox(height: 16),
             Text(_message),
+            for (final issue in widget.discovery.networkIssues)
+              Text(
+                issue,
+                style: TextStyle(color: Theme.of(context).colorScheme.error),
+              ),
             Text('本次检查 ${widget.repositories.length} 个仓库及已有目录'),
             const SizedBox(height: 16),
             const Text('通过抽样检测的源才会导入。取消不导入；原有源不会被清空。检测可访问不代表已经解码播放。'),

@@ -88,6 +88,7 @@ class CozyGlobalSearch {
     List<CozySource> sources, {
     void Function()? onChanged,
     bool suggestSimilar = false,
+    bool filterTitles = false,
   }) {
     final unique = <String, CozySource>{};
     for (final source in sources) {
@@ -99,6 +100,7 @@ class CozyGlobalSearch {
       unique.values.toList(),
       onChanged,
       suggestSimilar,
+      filterTitles,
     );
   }
 
@@ -134,11 +136,21 @@ class CozyGlobalSearch {
         }
         for (final video in page.videos) {
           final exact = cozyTitleMatches(run.query, video.title);
-          final similar =
-              run.suggestSimilar &&
+          final contains =
+              run.filterTitles &&
               !exact &&
-              cozySimilarTitle(run.query, video.title);
-          if (fragment != null && !exact && !similar) continue;
+              cozyTitleContains(run.query, video.title);
+          final similar =
+              (run.filterTitles || run.suggestSimilar) &&
+              !exact &&
+              !contains &&
+              cozyFuzzySearch(run.query, video.title);
+          if ((run.filterTitles || fragment != null) &&
+              !exact &&
+              !contains &&
+              !similar) {
+            continue;
+          }
           final key =
               '${cozySourceIdentity(state.source)}:${video.id.isEmpty ? '${video.title}:${video.poster}' : video.id}';
           if (run._seen.add(key)) {
@@ -146,6 +158,8 @@ class CozyGlobalSearch {
             run._hits.add(hit);
             (exact
                     ? run._matched
+                    : contains
+                    ? run._contained
                     : similar
                     ? run._similar
                     : run._other)
@@ -179,6 +193,7 @@ class CozySearchRun {
     List<CozySource> sources,
     this._onChanged,
     this.suggestSimilar,
+    this.filterTitles,
   ) : sources = sources
           .where((s) => s.supported)
           .map(CozySearchSource.new)
@@ -187,19 +202,22 @@ class CozySearchRun {
 
   final CozyGlobalSearch _owner;
   final String query;
-  final bool suggestSimilar;
+  final bool suggestSimilar, filterTitles;
   final List<CozySearchSource> sources;
   final int skipped;
   final void Function()? _onChanged;
   final _hits = <CozySearchHit>[];
   final _matched = <CozySearchHit>[];
+  final _contained = <CozySearchHit>[];
   final _other = <CozySearchHit>[];
   final _similar = <CozySearchHit>[];
   int _probedSources = 0;
   final _seen = <String>{};
   List<CozySearchHit> get hits => List.unmodifiable(_hits);
-  List<CozySearchHit> get matchedHits => List.unmodifiable(_matched);
-  bool get showingSimilar => _matched.isEmpty && _similar.isNotEmpty;
+  List<CozySearchHit> get matchedHits =>
+      List.unmodifiable([..._matched, ..._contained]);
+  bool get showingSimilar =>
+      _matched.isEmpty && _contained.isEmpty && _similar.isNotEmpty;
   List<CozySearchHit> get primaryHits =>
       showingSimilar ? List.unmodifiable(_similar) : matchedHits;
   List<CozySearchHit> get otherHits =>
@@ -279,10 +297,14 @@ class CozySearchRun {
               state.error == null &&
               _probedSources < 3 &&
               _matched.isEmpty &&
+              _contained.isEmpty &&
               _similar.isEmpty) {
             _probedSources++;
             for (final fragment in cozySearchFragments(query)) {
-              if (cancelled || _matched.isNotEmpty || _similar.isNotEmpty) {
+              if (cancelled ||
+                  _matched.isNotEmpty ||
+                  _contained.isNotEmpty ||
+                  _similar.isNotEmpty) {
                 break;
               }
               await _owner._schedule(this, state, fragment: fragment);

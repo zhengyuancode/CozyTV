@@ -35,6 +35,8 @@ class DriveTransfer {
   static final _busy = <String>{};
   static final _active = <String, int>{};
   String? _playing;
+  final _played = <String>{};
+  Set<String> get played => Set.unmodifiable(_played);
   bool _closed = false;
   bool? get enabled => prefs.getBool('${session.scope}.auto');
   Future<void> enable(bool value) async {
@@ -381,6 +383,7 @@ class DriveTransfer {
       _check();
       release();
       _playing = key;
+      _played.add(key);
       _active[key] = (_active[key] ?? 0) + 1;
       try {
         final media = await _media(
@@ -539,7 +542,10 @@ class DriveTransfer {
     'finish',
   ].every((k) => !{'false', '0'}.contains('${data[k]}'.toLowerCase()));
 
-  Future<void> clean({bool expiredOnly = true}) async {
+  Future<void> clean({
+    bool expiredOnly = true,
+    Set<String> released = const {},
+  }) async {
     if (!_busy.add(session.scope)) {
       throw const DriveProblem('网盘正在处理播放请求，请稍后再清理');
     }
@@ -552,10 +558,11 @@ class DriveTransfer {
           final record = jsonDecode(prefs.getString(key)!) as Map;
           if (expiredOnly &&
               (enabled != true ||
-                  record['used'] >
-                      now()
-                          .subtract(const Duration(hours: 24))
-                          .millisecondsSinceEpoch)) {
+                  !released.contains(key) &&
+                      record['used'] >
+                          now()
+                              .subtract(const Duration(hours: 24))
+                              .millisecondsSinceEpoch)) {
             continue;
           }
           await _verifyFolder(record);

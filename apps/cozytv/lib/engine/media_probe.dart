@@ -31,6 +31,7 @@ class CozyMediaProbe {
     bool Function(Uri)? allowsAddress,
     int? bitrate,
     void Function(CozyPlayback)? onResolved,
+    String Function(Uri, String)? inspectManifest,
     void Function(int)? onBytes,
     bool requireFileRange = false,
     int? expectedSize,
@@ -64,7 +65,13 @@ class CozyMediaProbe {
         request.headers.addAll(headers);
         final inspect =
             onResolved != null && !requireFileRange && allowsAddress == null;
-        request.headers['Range'] = inspect && !playlist
+        final fullPlaylist =
+            inspect &&
+            inspectManifest != null &&
+            uri.path.toLowerCase().endsWith('.m3u8');
+        request.headers['Range'] = fullPlaylist
+            ? 'bytes=0-524287'
+            : inspect && !playlist
             ? 'bytes=0-65535'
             : 'bytes=0-4095';
         http.StreamedResponse response;
@@ -128,7 +135,7 @@ class CozyMediaProbe {
           var limit = 4096;
           while (bytes.length < limit &&
               await stream.moveNext().timeout(remaining())) {
-            if (inspect && !playlist && bytes.length < 32) {
+            if (inspect && (!playlist || fullPlaylist) && bytes.length < 32) {
               final prefix = utf8.decode([
                 ...bytes,
                 ...stream.current.take(32),
@@ -136,7 +143,9 @@ class CozyMediaProbe {
               if (prefix.startsWith('<') ||
                   prefix.startsWith('{') ||
                   prefix.startsWith('#EXTM3U')) {
-                limit = 65536;
+                limit = fullPlaylist && prefix.startsWith('#EXTM3U')
+                    ? 524288
+                    : 65536;
               }
             }
             onBytes?.call(stream.current.length);
@@ -186,8 +195,9 @@ class CozyMediaProbe {
           if (qualities.isNotEmpty) onQualities?.call(qualities);
         }
         manifest = uri;
+        final listing = inspectManifest?.call(uri, text) ?? text;
         final entries = const LineSplitter()
-            .convert(text)
+            .convert(listing)
             .map((s) => s.trim())
             .where((s) => s.isNotEmpty && !s.startsWith('#'));
         if (entries.isEmpty) throw const FormatException('视频清单没有可检查的分片');

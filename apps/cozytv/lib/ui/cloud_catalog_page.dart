@@ -5,6 +5,7 @@ import '../engine/cloud_catalog.dart';
 import '../engine/cloud_index.dart';
 import '../engine/models.dart';
 import 'cloud_title.dart';
+import '../engine/watch_history.dart';
 
 class CozyCatalogTitle extends StatefulWidget {
   const CozyCatalogTitle({
@@ -13,12 +14,16 @@ class CozyCatalogTitle extends StatefulWidget {
     required this.video,
     required this.drive,
     this.sourceAction,
+    this.history,
+    this.historySource,
   });
 
   final CozyCloudCatalog catalog;
   final CozyVideo video;
   final CozyAliShareClient drive;
   final Widget? sourceAction;
+  final WatchEntry? history;
+  final CozySource? historySource;
 
   @override
   State<CozyCatalogTitle> createState() => _CozyCatalogTitleState();
@@ -36,6 +41,10 @@ class _CozyCatalogTitleState extends State<CozyCatalogTitle> {
     List<CozyCloudShare> alternatives = const [],
   }) => CozyCloudTitle(
     key: ObjectKey(share.url),
+    history: widget.history?.share == watchFingerprint(share.url.toString())
+        ? widget.history
+        : null,
+    historySource: widget.historySource,
     video: widget.video,
     share: share,
     alternatives: alternatives,
@@ -64,6 +73,21 @@ class _CozyCatalogTitleState extends State<CozyCatalogTitle> {
     future: _shares,
     builder: (context, snapshot) {
       final shares = snapshot.data ?? const [];
+      if (widget.history != null && shares.isNotEmpty) {
+        final target = shares
+            .where(
+              (s) =>
+                  watchFingerprint(s.url.toString()) == widget.history!.share,
+            )
+            .firstOrNull;
+        if (target != null) {
+          return _title(target, sourceAction: widget.sourceAction);
+        }
+        return Scaffold(
+          appBar: AppBar(title: Text(widget.video.title)),
+          body: const Center(child: Text('原网盘分享已失效，请重新搜索选择线路')),
+        );
+      }
       if (shares.length == 1) {
         return _title(shares.single, sourceAction: widget.sourceAction);
       }

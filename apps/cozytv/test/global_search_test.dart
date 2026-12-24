@@ -27,6 +27,26 @@ CozyPage page(String title, {int number = 1, int pages = 1}) =>
     CozyPage([CozyVideo(id: 'same-id', title: title)], number, pages);
 
 void main() {
+  test('catalogue search ranks an exact title before a contained season and discards noise', () async {
+    final engine = SearchEngine(
+      (s, q, n) async => CozyPage(
+        [
+          const CozyVideo(id: '5', title: '哈哈哈哈哈 第五季'),
+          const CozyVideo(id: '0', title: '哈哈哈哈哈'),
+          const CozyVideo(id: '1', title: '哈哈哈啊哈 第五季'),
+          const CozyVideo(id: 'x', title: '无关内容'),
+        ],
+        1,
+        1,
+      ),
+    );
+    addTearDown(engine.close);
+    final run = CozyGlobalSearch(engine)
+        .create('哈哈哈哈哈', [source('a')], filterTitles: true);
+    await run.start();
+    expect(run.primaryHits.map((e) => e.video.id), ['0', '5']);
+    expect(run.otherHits.single.video.id, '1');
+  });
   test(
     'empty literal results trigger bounded typo recovery with isolated paging',
     () async {

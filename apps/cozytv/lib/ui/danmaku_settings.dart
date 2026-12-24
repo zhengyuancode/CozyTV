@@ -72,6 +72,20 @@ class CozyDanmakuSettings extends ChangeNotifier {
     notifyListeners();
   }
 
+  // Per-view override, without changing preferences for unrelated titles.
+  void restore(Map snapshot) {
+    final saved = DanmakuStylePacket.parse(snapshot['style']);
+    if (saved == null || following) return;
+    _visible = saved.visible;
+    _auto = saved.automatic;
+    final ms = snapshot['offset'];
+    _manual = saved.manual && ms is int ? ms.clamp(-180000, 180000) : null;
+    for (final o in DanmakuOption.values) {
+      _values[o] = saved[o];
+    }
+    notifyListeners();
+  }
+
   void bind(SharedPreferences prefs, List<String> identity) {
     init(prefs);
     // Never persist share links, signed URLs or local file names in preferences.

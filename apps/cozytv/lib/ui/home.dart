@@ -18,6 +18,8 @@ import '../engine/title_match.dart';
 import '../engine/models.dart';
 import '../engine/source_discovery.dart';
 import 'source_manager.dart';
+import '../engine/watch_history.dart';
+import 'watch_history_page.dart';
 import 'ali_share_page.dart';
 import 'quark_account.dart';
 import 'drive_account.dart';
@@ -355,6 +357,7 @@ class _CozyHomeState extends State<CozyHome> {
       query,
       _catalog.searchSources(_sources).toList(),
       suggestSimilar: suggestSimilar,
+      filterTitles: true,
       onChanged: () {
         if (mounted && request == _request) setState(() {});
       },
@@ -415,7 +418,68 @@ class _CozyHomeState extends State<CozyHome> {
     );
   }
 
-  Future<void> _open(CozySearchHit hit, {bool fromVariants = false}) async {
+  bool _restoring = false;
+  Future<void> _watchHistory() async {
+    if (_restoring) return;
+    _searchFocus.unfocus();
+    setState(() => _restoring = true);
+    try {
+      final prefs = await _catalogReady;
+      await _sourcesReady;
+      if (!mounted) return;
+      final record = await Navigator.push<WatchEntry>(
+        context,
+        MaterialPageRoute(builder: (_) => WatchHistoryPage(prefs)),
+      );
+      if (!mounted || record == null) return;
+      final source = _catalog
+          .configuredSources(_sources)
+          .where(_catalog.enabled)
+          .where((s) => watchSource(s) == record.source)
+          .firstOrNull;
+      if (source == null) {
+        _message('原片源已停用或移除，请在源管理中恢复');
+        return;
+      }
+      final direct = record.data['direct'];
+      CozyVideo? video;
+      if (direct is String && !_catalog.owns(source)) {
+        video = CozyVideo(id: direct, title: record.title);
+      } else {
+        // Re-discover opaque IDs without writing signed URLs to disk.
+        for (int n = 1; n <= 3 && mounted; n++) {
+          final page =
+              await (_catalog.owns(source)
+                      ? _catalog.browse(source, record.title, n)
+                      : _catalog
+                            .engineFor(source, _engine)
+                            .browse(source, query: record.title, page: n))
+                  .timeout(const Duration(seconds: 16));
+          video = page.videos
+              .where((v) => watchFingerprint(v.id) == record.id)
+              .firstOrNull;
+          if (video != null || page.pages <= n) break;
+        }
+      }
+      if (!mounted) return;
+      if (video == null) {
+        _message('原影片已失效或未找到，请重新搜索《${record.title}》');
+        return;
+      }
+      if (ModalRoute.of(context)?.isCurrent != true) return;
+      await _open(CozySearchHit(source, video), history: record);
+    } catch (_) {
+      if (mounted) _message('暂时无法读取观看记录或原片源，请稍后重试');
+    } finally {
+      if (mounted) setState(() => _restoring = false);
+    }
+  }
+
+  Future<void> _open(
+    CozySearchHit hit, {
+    bool fromVariants = false,
+    WatchEntry? history,
+  }) async {
     Widget? switchLine(BuildContext route) => fromVariants
         ? TextButton(
             onPressed: () => Navigator.of(route).pop(),
@@ -426,6 +490,8 @@ class _CozyHomeState extends State<CozyHome> {
       final unavailable = await Navigator.of(context).push<bool>(
         MaterialPageRoute(
           builder: (route) => CozyCatalogTitle(
+            history: history,
+            historySource: hit.source,
             sourceAction: switchLine(route),
             catalog: _catalog,
             video: hit.video,
@@ -443,6 +509,7 @@ class _CozyHomeState extends State<CozyHome> {
       context,
       MaterialPageRoute<bool>(
         builder: (route) => CozyWatch(
+          history: history,
           roomLookup: _roomLookup,
           engine: _catalog.engineFor(hit.source, _engine),
           source: hit.source,
@@ -630,7 +697,9 @@ class _CozyHomeState extends State<CozyHome> {
         }
       }
       return GridView.builder(
-        key: ValueKey('douban-${_page?.page}-$columns'),
+        key: ValueKey(
+          'douban-${_page?.items.hashCode}-${_page?.page}-$columns',
+        ),
         gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
           crossAxisCount: columns,
           childAspectRatio: .68,
@@ -834,7 +903,7 @@ class _CozyHomeState extends State<CozyHome> {
                       ? '正在搜索，结果会陆续显示…'
                       : _showOtherResults
                       ? '没有其他返回结果'
-                      : '未找到完整片名匹配，可查看其他返回结果或继续加载更多',
+                      : '未找到相关片名，可更换关键词或继续加载更多',
                 ),
               ),
             ),
@@ -1017,6 +1086,16 @@ class _CozyHomeState extends State<CozyHome> {
         actions: [
           RoomButton(lookup: _roomLookup),
           IconButton(
+            tooltip: '观看历史',
+            onPressed: _restoring ? null : _watchHistory,
+            icon: _restoring
+                ? const SizedBox.square(
+                    dimension: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.ondemand_video),
+          ),
+          IconButton(
             tooltip: '搜索历史',
             onPressed: _showHistory,
             icon: const Icon(Icons.history),
@@ -1046,7 +1125,7 @@ class _CozyHomeState extends State<CozyHome> {
                   const SizedBox(height: 8),
                   Text(
                     run == null
-                        ? '发现好电影，点击影片即可全源查找播放。'
+                        ? '发现好片，点击影片即可全源查找播放。'
                         : '普通源和网盘源分开展示，数量按合并后的影片卡片计算。',
                   ),
                   const SizedBox(height: 16),
@@ -1077,6 +1156,34 @@ class _CozyHomeState extends State<CozyHome> {
                           children: [
                             SizedBox(height: compact ? 4 : 16),
                             if (!keyboard) ...[
+                              if (_recommendations
+                                  case final CozyDoubanRecommendations service)
+                                SingleChildScrollView(
+                                  scrollDirection: Axis.horizontal,
+                                  child: Row(
+                                    children: [
+                                      for (final category
+                                          in DoubanCategory.values)
+                                        Padding(
+                                          padding: const EdgeInsets.only(
+                                            right: 8,
+                                          ),
+                                          child: ChoiceChip(
+                                            label: Text(category.label),
+                                            showCheckmark: false,
+                                            selected:
+                                                category == service.category,
+                                            onSelected: (selected) {
+                                              if (!selected) return;
+                                              service.category = category;
+                                              _page = null;
+                                              _loadRecommendations();
+                                            },
+                                          ),
+                                        ),
+                                    ],
+                                  ),
+                                ),
                               if (_loading) const LinearProgressIndicator(),
                               if (_recommendationError != null)
                                 Padding(

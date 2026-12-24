@@ -1,6 +1,8 @@
 name: CozyTV client
 on:
   push:
+    # Release tags point to a commit that already ran the desktop builds.
+    branches: ['**']
     paths: ['apps/cozytv/**', '.github/workflows/cozytv-client.yml']
   pull_request:
     paths: ['apps/cozytv/**', '.github/workflows/cozytv-client.yml']

@@ -67,8 +67,11 @@ class DanmakuTrack {
       comments = const [];
       throw StateError('弹幕分段暂不可用');
     }
-    comments = rows.whereType<List<CozyComment>>().expand((r) => r).toList()
-      ..sort((a, b) => a.milliseconds.compareTo(b.milliseconds));
+    final merged = _RankedComments();
+    for (final page in rows.whereType<List<CozyComment>>()) {
+      merged.append(page);
+    }
+    comments = merged.result();
     return true;
   }
 }
@@ -78,20 +81,16 @@ List<CozyComment> combineDanmaku(
   CozyTimeline video, {
   required bool automatic,
 }) {
-  final all = <CozyComment>[];
+  final all = _RankedComments();
   for (final track in tracks) {
     final offset = automatic
         ? calibrateDanmaku(track.episode.timeline, video).offsetMs
         : 0;
-    for (final c in track.comments) {
-      final ms = c.milliseconds + offset;
-      if (ms >= 0) all.add((milliseconds: ms, text: c.text));
-    }
+    all.append(track.comments, offset: offset);
   }
-  all.sort((a, b) => a.milliseconds.compareTo(b.milliseconds));
   final seen = <String, int>{};
   final spaces = RegExp(r'\s+');
-  return all.where((c) {
+  return all.result().where((c) {
     final key = c.text.toLowerCase().replaceAll(spaces, '');
     if (c.milliseconds - (seen[key] ?? -5000) < 2000) return false;
     seen[key] = c.milliseconds;
@@ -110,7 +109,7 @@ Iterable<Map> _maps(dynamic items) =>
     items is List ? items.whereType<Map>() : const <Map>[];
 String _text(Object? s) => s is String ? s.trim() : '';
 List<CozyComment> _messages(Iterable<Map> rows, String timeKey) {
-  final result = <CozyComment>[];
+  final result = _RankedComments();
   for (final item in rows.take(5000)) {
     final time = int.tryParse('${item[timeKey]}');
     final text = _text(item['content']).replaceAll(RegExp(r'\s+'), ' ');
@@ -118,9 +117,9 @@ List<CozyComment> _messages(Iterable<Map> rows, String timeKey) {
     result.add((
       milliseconds: time,
       text: String.fromCharCodes(text.runes.take(96)),
-    ));
+    ), item);
   }
-  return result;
+  return result.result();
 }
 
 class _Platforms {
@@ -271,7 +270,7 @@ class _Platforms {
         DanmakuEpisode.platform(
           DanmakuPlatform.iqiyi,
           '${row['tvId']}',
-          '${row[full ? 'order' : 'itemNumber'] ?? '正片'}',
+          '${row['itemNumber'] ?? row['order'] ?? '正片'}',
           subtitle: _text(row['subtitle']),
           seconds: _seconds(row[full ? 'duration' : 'timeLength']),
         ),
@@ -306,7 +305,7 @@ class _Platforms {
             for (final ep in fallback) ep.title: ep,
           };
           final re = RegExp(
-            r'"stage":(\d+),(?:(?!"stage":).){0,300}?"videoType":"正片","action":\{"type":"JUMP_TO_VIDEO","value":"([\w=-]+)"',
+            r'"stage":(\d+),(?:(?!"stage":)[^{}]){0,300}?"videoType":"正片","action":\{"type":"JUMP_TO_VIDEO","value":"([\w=-]+)"',
           );
           for (final m in re.allMatches(page)) {
             if (_validVid(m[2])) {
@@ -453,6 +452,14 @@ class _Platforms {
     ];
   }
 
+  void _checkVideo(Object? data, String id) {
+    if (data is! Map) return;
+    final vid = data['vid'] ?? data['video_id'] ?? data['videoId'];
+    if (vid != null && '$vid'.isNotEmpty && '$vid' != id) {
+      throw const FormatException('弹幕分段与所选剧集不匹配');
+    }
+  }
+
   Future<DanmakuTrack> open(DanmakuEpisode ep, int ms) async {
     final id = ep.cid;
     final DanmakuTrack track;
@@ -461,6 +468,7 @@ class _Platforms {
         final base = await _json(
           Uri.https('dm.video.qq.com', '/barrage/base/$id'),
         );
+        _checkVideo(base, id);
         final index = base['segment_index'] as Map;
         final segments = <int, String>{};
         for (final item in index.values.whereType<Map>()) {
@@ -478,6 +486,7 @@ class _Platforms {
           final data = await _json(
             Uri.https('dm.video.qq.com', '/barrage/segment/$id/$path'),
           );
+          _checkVideo(data, id);
           return _messages(_maps(data['barrage_list']), 'time_offset');
         });
       case DanmakuPlatform.mango:
@@ -490,6 +499,7 @@ class _Platforms {
             }),
           );
           if (data['status'] != 0) throw StateError('芒果TV 分段请求失败');
+          _checkVideo(data['data'], id);
           return _messages(_maps(data['data']?['items']), 'time');
         });
       case DanmakuPlatform.iqiyi:
@@ -535,6 +545,9 @@ class _Platforms {
                 e.getElement('showTime')?.innerText,
               ),
               'content': e.getElement('content')?.innerText,
+              'likes':
+                  e.getElement('likeCount')?.innerText ??
+                  e.getElement('upCount')?.innerText,
             },
           ),
       'time',

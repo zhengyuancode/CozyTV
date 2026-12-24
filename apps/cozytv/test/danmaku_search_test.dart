@@ -13,12 +13,14 @@ http.Response json(Object value) =>
     http.Response.bytes(utf8.encode(jsonEncode(value)), 200);
 
 void main() {
+  bool includeThird = false;
   late List<Uri> requests;
   late CozyDanmakuClient client;
   Completer<http.Response>? pending;
 
   setUp(() {
     SharedPreferences.setMockInitialValues({'cozytv.onlineComments': true});
+    includeThird = false;
     requests = [];
     pending = null;
     client = CozyDanmakuClient(
@@ -60,6 +62,8 @@ void main() {
                 else ...[
                   {'cid': 100, 'title': '1', 'long_title': '出发'},
                   {'cid': 103, 'title': '2', 'long_title': '再会'},
+                  if (includeThird)
+                    {'cid': 735, 'title': '3', 'long_title': '新篇'},
                   {'cid': 101, 'title': '10', 'long_title': '还乡'},
                   {'cid': 102, 'title': '番外', 'long_title': '故人归'},
                   {'cid': 'bad', 'title': '坏数据'},
@@ -129,6 +133,34 @@ void main() {
     expect(rows.first.label, '第1集 · 出发');
     expect(requests, hasLength(count));
   });
+
+  testWidgets(
+    'tap episode 3 after episode 2 uses the actual cid and restores it',
+    (tester) async {
+      includeThird = true;
+      final dm = await mount(tester);
+      Future<void> choose(String n, String label) async {
+        await tap(tester, '自定义搜索');
+        final fields = find.byType(TextField);
+        await tester.enterText(fields.first, '剧名');
+        await tester.enterText(fields.last, n);
+        await tap(tester, '搜索弹幕');
+        await tap(tester, '剧名 第一季');
+        await tap(tester, '第$n集 · $label');
+      }
+
+      await choose('2', '再会');
+      expect(dm.comments.single.text, '/103.xml');
+      await choose('3', '新篇');
+      expect(dm.comments.single.text, '/735.xml');
+      final state = dm.snapshot();
+      dm.reset('错误片名', '第09集.mkv');
+      await dm.load(restore: state);
+      await tester.pumpAndSettle();
+      expect(dm.comments.single.text, '/735.xml');
+      expect(requests.last.path, '/735.xml');
+    },
+  );
 
   testWidgets(
     'manual correction loads only the selected comments and keeps them during quality change',

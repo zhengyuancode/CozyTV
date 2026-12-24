@@ -471,7 +471,7 @@ void main() {
   });
 
   testWidgets(
-    'whole title results are visible by default; other returns require selection',
+    'substring titles are visible by default and unrelated returns are removed',
     (tester) async {
       SharedPreferences.setMockInitialValues({
         'cozytv.sources': jsonEncode([
@@ -507,17 +507,10 @@ void main() {
       await tester.testTextInput.receiveAction(TextInputAction.search);
       await tester.pumpAndSettle();
       expect(movieTitle('可能的爱'), findsOneWidget);
-      expect(find.text('不可能的爱'), findsNothing);
-      expect(find.text('遇见你我的爱'), findsNothing);
-      expect(find.textContaining('1 条片名匹配'), findsOneWidget);
-      await tester.tap(find.text('其他返回 (2)'));
-      await tester.pumpAndSettle();
       expect(find.text('不可能的爱'), findsOneWidget);
-      expect(movieTitle('可能的爱'), findsNothing);
-      await tester.tap(find.text('片名匹配 (1)'));
-      await tester.pumpAndSettle();
-      expect(movieTitle('可能的爱'), findsOneWidget);
-      expect(find.text('不可能的爱'), findsNothing);
+      expect(find.text('遇见你我的爱'), findsNothing);
+      expect(find.textContaining('2 条片名匹配'), findsOneWidget);
+      expect(find.textContaining('其他返回'), findsNothing);
     },
   );
 
@@ -541,7 +534,7 @@ void main() {
         client: MockClient((request) async {
           searches++;
           return http.Response(
-            '{"list":[{"vod_id":"1","vod_name":"Film"},{"vod_id":"2","vod_name":"Film Extra"}]}',
+            '{"list":[{"vod_id":"1","vod_name":"Film"},{"vod_id":"2","vod_name":"Felm"}]}',
             200,
           );
         }),
@@ -549,7 +542,7 @@ void main() {
       await tester.pumpWidget(
         MaterialApp(
           home: CozyHome(
-            cloudCatalog: movieCatalog('Film Archive'),
+            cloudCatalog: movieCatalog('Falm'),
             engine: engine,
             recommendations: TestRecommendations(),
           ),
@@ -562,15 +555,15 @@ void main() {
       expect(find.text('网盘源 (0)'), findsOneWidget);
       await tester.tap(find.text('其他返回 (2)'));
       await tester.pumpAndSettle();
-      expect(movieTitle('Film Extra'), findsOneWidget);
-      expect(movieTitle('Film Archive'), findsNothing);
+      expect(movieTitle('Felm'), findsOneWidget);
+      expect(movieTitle('Falm'), findsNothing);
       await tester.tap(find.text('网盘源 (1)'));
       await tester.pumpAndSettle();
-      expect(movieTitle('Film Archive'), findsOneWidget);
-      expect(movieTitle('Film Extra'), findsNothing);
+      expect(movieTitle('Falm'), findsOneWidget);
+      expect(movieTitle('Felm'), findsNothing);
       await tester.binding.setSurfaceSize(const Size(667, 320));
       await tester.pumpAndSettle();
-      expect(movieTitle('Film Archive'), findsOneWidget);
+      expect(movieTitle('Falm'), findsOneWidget);
       await tester.tap(find.text('片名匹配 (1)'));
       await tester.pumpAndSettle();
       expect(movieTitle('Film'), findsOneWidget);

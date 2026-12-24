@@ -263,6 +263,15 @@ void main() {
           expect(server.removed, hasLength(2));
         },
       );
+      test('exit sweep keeps active files and cleans released playback immediately', () async {
+        await drive.enable(true);
+        await drive.play(server.selection);
+        await drive.clean(released: drive.played);
+        expect(server.removed, isEmpty);
+        drive.release();
+        await drive.clean(released: drive.played);
+        expect(server.removed, hasLength(2));
+      });
       test('retry a delayed directory without creating another one', () async {
         await drive.enable(true);
         server.hidden = 3;

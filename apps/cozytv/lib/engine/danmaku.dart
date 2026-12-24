@@ -1,3 +1,4 @@
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
@@ -35,13 +36,77 @@ int? _secondsToMilliseconds(String? raw) {
   return (seconds * 1000).round();
 }
 
+// Public comment records stay lightweight. Rank only simultaneous messages,
+// before applying the lane budget, with original order as the last tie-break.
+class _ScoredList extends UnmodifiableListView<CozyComment> {
+  _ScoredList(super.source, this.scores);
+  final List<int> scores;
+}
+
+class _RankedComments {
+  void append(List<CozyComment> comments, {int offset = 0}) {
+    for (final (i, c) in comments.indexed) {
+      final ms = c.milliseconds + offset;
+      if (ms < 0) continue;
+      final score = comments is _ScoredList ? comments.scores[i] : 0;
+      rows.add((
+        offset == 0 ? c : (milliseconds: ms, text: c.text),
+        score,
+        rows.length,
+      ));
+    }
+  }
+
+  final rows = <(CozyComment, int, int)>[];
+  static final _noise = RegExp(r'^(.)\1{4,}$|^[+！!？?。…]+$');
+  void add(CozyComment comment, [Map? data]) {
+    int score = 0;
+    for (final key in const [
+      'likes',
+      'like',
+      'like_count',
+      'likeCount',
+      'upCount',
+      'up_count',
+      'upCnt',
+      'voteUpCount',
+      'praiseCount',
+      'weight',
+    ]) {
+      final value = data?[key];
+      if (value == null) continue;
+      final n = int.tryParse('$value');
+      if (n != null && n > score) score = n;
+    }
+    rows.add((
+      comment,
+      _noise.hasMatch(comment.text) ? -1 : score,
+      rows.length,
+    ));
+  }
+
+  List<CozyComment> result() {
+    rows.sort((a, b) {
+      final time = a.$1.milliseconds.compareTo(b.$1.milliseconds);
+      if (time != 0) return time;
+      final score = b.$2.compareTo(a.$2);
+      return score != 0 ? score : a.$3.compareTo(b.$3);
+    });
+    return _ScoredList(
+      [for (final row in rows) row.$1],
+      [for (final row in rows) row.$2],
+    );
+  }
+}
+
 List<CozyComment> parseCozyDanmaku(
   String data, {
   void Function(CozyTimeline)? onTimeline,
+  String? expectedCid,
 }) {
   final clean = data.replaceFirst('\uFEFF', '').trimLeft();
-  final comments = <CozyComment>[];
-  void add(String time, Object? message) {
+  final comments = _RankedComments();
+  void add(String time, Object? message, [Map? metadata]) {
     final ms = _secondsToMilliseconds(time);
     final text = message is String
         ? message.replaceAll(RegExp(r'\s+'), ' ').trim()
@@ -52,13 +117,22 @@ List<CozyComment> parseCozyDanmaku(
     comments.add((
       milliseconds: ms,
       text: String.fromCharCodes(text.runes.take(96)),
-    ));
+    ), metadata);
   }
 
   if (clean.startsWith('<')) {
     final xml = XmlDocument.parse(clean);
+    final cid = xml.findAllElements('chatid').firstOrNull?.innerText.trim();
+    if (expectedCid != null &&
+        cid != null &&
+        cid.isNotEmpty &&
+        cid != expectedCid) {
+      throw const FormatException('弹幕文件与所选剧集不匹配');
+    }
     for (final node in xml.findAllElements('d').take(12000)) {
-      add(node.getAttribute('p')?.split(',').first ?? '', node.innerText);
+      add(node.getAttribute('p')?.split(',').first ?? '', node.innerText, {
+        for (final a in node.attributes) a.name.local: a.value,
+      });
     }
   } else {
     final json = jsonDecode(clean);
@@ -72,6 +146,7 @@ List<CozyComment> parseCozyDanmaku(
           add(
             '${row['p'] ?? row['time'] ?? row['t'] ?? ''}'.split(',').first,
             row['m'] ?? row['text'] ?? row['content'],
+            row,
           );
         } else if (row is List && row.length >= 5) {
           add(row.first.toString(), row[4]);
@@ -79,7 +154,7 @@ List<CozyComment> parseCozyDanmaku(
       }
     }
   }
-  return comments..sort((a, b) => a.milliseconds.compareTo(b.milliseconds));
+  return comments.result();
 }
 
 typedef DanmakuShow = ({String id, String title, String description});
@@ -105,6 +180,18 @@ class DanmakuEpisode {
   final String album;
   final String cid, title, subtitle;
   final CozyTimeline timeline;
+
+  int? get number =>
+      CozyEpisodeMatch.parse(title).number ??
+      int.tryParse(title) ??
+      CozyEpisodeMatch.parse(subtitle).number;
+  bool get conflictingNumber {
+    final n = CozyEpisodeMatch.parse(title).number ?? int.tryParse(title);
+    final explicit = RegExp(r'^第[一二三四五六七八九十百0-9]+[集话期]').hasMatch(subtitle)
+        ? CozyEpisodeMatch.parse(subtitle).number
+        : null;
+    return n != null && explicit != null && n != explicit;
+  }
 
   String get label {
     final index = RegExp(r'^\d+$').hasMatch(title) ? '第$title集' : title;
@@ -363,7 +450,7 @@ class CozyDanmakuClient {
       bytes = decoded;
     }
 
-    return parseCozyDanmaku(utf8.decode(bytes));
+    return parseCozyDanmaku(utf8.decode(bytes), expectedCid: cid);
   }
 
   // Public catalog only. Send a title, never the media URL or private file name.
@@ -410,7 +497,7 @@ class CozyDanmakuClient {
       if (matches.length != 1) continue;
 
       final episode = DanmakuEpisode._(matches.single);
-      if (!_id.hasMatch(episode.cid)) return [];
+      if (!_id.hasMatch(episode.cid) || episode.conflictingNumber) return [];
       final comments = await commentsFor(episode);
       if (comments.isNotEmpty) {
         onTimeline?.call(episode.timeline);
@@ -522,6 +609,7 @@ class CozyDanmakuClient {
   }
 
   Future<DanmakuTrack> track(DanmakuEpisode episode, int positionMs) async {
+    if (episode.conflictingNumber) throw const FormatException('平台剧集编号不一致');
     if (episode.platform == DanmakuPlatform.bili) {
       return DanmakuTrack(episode, await commentsFor(episode));
     }

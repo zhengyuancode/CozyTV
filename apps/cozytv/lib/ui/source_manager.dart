@@ -7,6 +7,7 @@ import '../engine/cozy_engine.dart';
 import '../engine/cloud_catalog.dart';
 import '../engine/models.dart';
 import 'source_check_dialog.dart';
+import 'system_proxy.dart';
 import 'source_discovery_dialog.dart';
 import '../engine/source_discovery.dart';
 import '../engine/source_checker.dart';
@@ -425,9 +426,16 @@ class _CozySourceManagerState extends State<CozySourceManager> {
       final prefs = await SharedPreferences.getInstance();
       if (!mounted) return;
       final repositories = _repositories.map(cozyRepositoryUri).toList();
+      final proxy = widget.discoveryFactory == null
+          ? await cozyCatalogProxy().timeout(
+              const Duration(seconds: 2),
+              onTimeout: () => null,
+            )
+          : null;
+      if (!mounted) return;
       final discovery =
           widget.discoveryFactory?.call() ??
-          CozySourceDiscovery(catalog: widget.cloudCatalog);
+          CozySourceDiscovery(catalog: widget.cloudCatalog, systemProxy: proxy);
       final report = await showDialog<CozyDiscoveryReport>(
         context: context,
         barrierDismissible: false,
@@ -496,6 +504,7 @@ class _CozySourceManagerState extends State<CozySourceManager> {
         'repositoriesTotal': repositories.length,
         'adapterVersion': 'unified-1',
         'notAdapted': report.notAdapted,
+        'networkIssues': report.networkIssues.toList(),
         'messages': [
           for (final update in updates)
             if (const {
@@ -544,6 +553,12 @@ class _CozySourceManagerState extends State<CozySourceManager> {
           child: ListView(
             padding: EdgeInsets.zero,
             children: [
+              for (final issue
+                  in (record['networkIssues'] as List? ?? const []))
+                Text(
+                  '$issue',
+                  style: TextStyle(color: Theme.of(context).colorScheme.error),
+                ),
               if (record['repositoriesTotal'] != null)
                 Text(
                   '仓库读取成功 ${record['repositoriesRead']} / ${record['repositoriesTotal']}',

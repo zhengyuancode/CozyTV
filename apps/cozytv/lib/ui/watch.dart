@@ -13,6 +13,8 @@ import '../engine/quark_vault.dart';
 import '../engine/hls_preparer.dart';
 import '../engine/media_probe.dart';
 import 'cozy_player.dart';
+import '../engine/watch_history.dart';
+import '../engine/title_match.dart';
 import 'quark_account.dart';
 import '../engine/episode_match.dart';
 import 'buffering_indicator.dart';
@@ -70,8 +72,11 @@ class CozyWatch extends StatefulWidget {
     required this.video,
     this.sourceAction,
     this.roomStart,
+    this.history,
     this.roomLookup,
   }) : _roomSource = source,
+       historySource = source,
+       shareKey = '',
        sourceId = source.id,
        readDetail = (() => engine.detail(source, video.id)),
        resolvePlayback = ((episode) => engine.play(source, episode)),
@@ -91,6 +96,9 @@ class CozyWatch extends StatefulWidget {
     required this.readDetail,
     required this.resolvePlayback,
     this.resumeEpisodeId,
+    this.history,
+    this.historySource,
+    this.shareKey = '',
     this.allowsAddress,
     this.resolvePreview,
     this.resolveOriginal,
@@ -110,6 +118,9 @@ class CozyWatch extends StatefulWidget {
   // Resolved netdisk files are always private, even after a temporary save.
   final CozySource? _roomSource;
 
+  final WatchEntry? history;
+  final CozySource? historySource;
+  final String shareKey;
   final String? resumeEpisodeId;
   final bool Function(Uri)? allowsAddress;
   final Future<CozyVideo> Function() readDetail;
@@ -128,7 +139,12 @@ class CozyWatch extends StatefulWidget {
   State<CozyWatch> createState() => _CozyWatchState();
 }
 
-class _CozyWatchState extends State<CozyWatch> {
+class _CozyWatchState extends State<CozyWatch> with WidgetsBindingObserver {
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed) _record();
+  }
+
   late final CozyPlayer _player;
   RoomPlayback? get _room => _danmaku.roomPlayback;
   late final VideoController _controller;
@@ -136,6 +152,57 @@ class _CozyWatchState extends State<CozyWatch> {
   final _videoKey = GlobalKey();
   Duration? _retryAt;
   CozyVideo? _detail;
+  Timer? _checkpoint;
+  StreamSubscription<bool>? _onPause;
+  bool _recording = false;
+  Map? _savedComments;
+  void _record() {
+    if (!_recording || _opening || _error != null || widget.roomStart != null) {
+      return;
+    }
+    final source = widget.historySource;
+    final episode = _currentEpisode;
+    if (source == null || episode == null) return;
+    final line = _detail?.lines
+        .where((l) => l.episodes.contains(episode))
+        .firstOrNull;
+    if (line == null) return;
+    final state = _player.state;
+    final at = _player.programmePosition;
+    final total = state.duration;
+    if (total <= Duration.zero ||
+        at < const Duration(seconds: 2) ||
+        at > total + const Duration(seconds: 2)) {
+      return;
+    }
+    if (_lastKind == CozyPlaybackKind.sharePreview &&
+        (total.inMinutes < 4 ||
+            previewWarning(total, _prepared?.media.sourceDuration) != null)) {
+      return;
+    }
+    if (!_danmaku.loading) {
+      final latest = _danmaku.snapshot();
+      // Keep a previously selected episode if the provider was temporarily offline.
+      if (_savedComments?['tracks'] case final List prior
+          when prior.isNotEmpty && _danmaku.restoreFailed) {
+        latest['tracks'] = prior;
+      }
+      _savedComments = latest;
+    }
+    final record = WatchEntry.capture(
+      source: source,
+      video: widget.video,
+      share: widget.shareKey,
+      line: line,
+      episode: episode,
+      position: at,
+      duration: total,
+      done: state.completed || total - at < const Duration(seconds: 2),
+      comments: _savedComments,
+    );
+    unawaited(WatchHistory.change(add: record).catchError((Object _) => false));
+  }
+
   String? _error;
   String? _episode;
   bool _loading = true;
@@ -223,7 +290,10 @@ class _CozyWatchState extends State<CozyWatch> {
   }
 
   void _switchLine(CozyEpisode episode) {
-    _play(episode, retryAt: _error == null ? _player.state.position : _retryAt);
+    _play(
+      episode,
+      retryAt: _error == null ? _player.programmePosition : _retryAt,
+    );
   }
 
   void _switchRendition(String name) {
@@ -254,7 +324,7 @@ class _CozyWatchState extends State<CozyWatch> {
     final drive = _temporary;
     _temporary = null;
     _savedMedia = null;
-    if (drive != null) _cleaning = drive.close();
+    if (drive != null) _cleaning = drive.close(cleanAfterPlayback: true);
     await _cleaning;
   }
 
@@ -361,7 +431,7 @@ class _CozyWatchState extends State<CozyWatch> {
       final playing = hadPlayback && !_player.state.completed;
       final previousLabel = _rendition;
       final paused = playing && !_player.state.playing;
-      final resume = playing ? _player.state.position : _retryAt;
+      final resume = playing ? _player.programmePosition : _retryAt;
       _savedMedia = media;
       _rendition = null;
       _transferring = false;
@@ -467,7 +537,7 @@ class _CozyWatchState extends State<CozyWatch> {
     } finally {
       if (!keep) {
         if (identical(_temporary, drive)) _temporary = null;
-        _cleaning = drive.close();
+        _cleaning = drive.close(cleanAfterPlayback: true);
         await _cleaning;
       }
       if (mounted) {
@@ -662,6 +732,7 @@ class _CozyWatchState extends State<CozyWatch> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _player = CozyPlayer(
       onFailure: (error) {
         if (_opening) {
@@ -686,6 +757,7 @@ class _CozyWatchState extends State<CozyWatch> {
           );
           return;
         }
+        _record();
         _danmaku.showMessage('播放中断，请切换剧集或退出全屏重试');
         _retryAt = _player.retryPosition;
         setState(() => _error = '播放失败：$error');
@@ -693,6 +765,12 @@ class _CozyWatchState extends State<CozyWatch> {
       },
     );
     _controller = VideoController(_player);
+    _checkpoint = Timer.periodic(const Duration(seconds: 12), (_) {
+      if (_player.state.playing) _record();
+    });
+    _onPause = _player.stream.playing.listen((playing) {
+      if (!playing) _record();
+    });
     if (widget.quark != null) {
       _completion = _player.stream.completed.listen((done) {
         if (done &&
@@ -779,6 +857,30 @@ class _CozyWatchState extends State<CozyWatch> {
         });
         return;
       }
+      final saved = widget.history;
+      if (saved != null) {
+        if (widget.shareKey.isEmpty &&
+            !cozyTitleMatches(saved.title, detail.title)) {
+          throw const FormatException('原影片信息已变更，请重新搜索');
+        }
+        final target = saved.resolve(detail.lines);
+        if (target == null) {
+          ScaffoldMessenger.of(context)
+              .showSnackBar(const SnackBar(content: Text('原线路或剧集已变更，请重新选择')));
+          return;
+        }
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && _currentEpisode == null) {
+            _savedComments = saved.comments;
+            _play(
+              target,
+              retryAt: saved.finished ? null : saved.position,
+              restore: saved.comments,
+            );
+          }
+        });
+        return;
+      }
       final resume = widget.resumeEpisodeId;
 
       final episode = resume != null
@@ -813,6 +915,7 @@ class _CozyWatchState extends State<CozyWatch> {
     bool switching = false,
     Duration? retryAt,
     bool? previewOnly,
+    Map? restore,
     bool reconnect = false,
     bool allowFallback = true,
     String? rendition,
@@ -843,6 +946,9 @@ class _CozyWatchState extends State<CozyWatch> {
         );
     if (!eligible) _disableRoom();
     final changed = episode != _currentEpisode;
+    _record();
+    _recording = false;
+    if (changed) _savedComments = restore;
     if (changed || (!_preparingFull && _error != null && _temporary == null)) {
       _offered = false;
       _transferDetails = null;
@@ -888,7 +994,7 @@ class _CozyWatchState extends State<CozyWatch> {
           : widget.resolvePlayback(e);
     }
 
-    final resume = retryAt ?? (switching ? _player.state.position : null);
+    final resume = retryAt ?? (switching ? _player.programmePosition : null);
     _player.resetSeek();
     _retryAt = resume;
     final keepPaused = pauseAfterOpen ?? (switching && !_player.state.playing);
@@ -900,7 +1006,7 @@ class _CozyWatchState extends State<CozyWatch> {
     _danmaku.sampleRate = _rate;
     _danmaku.requiredRate = _requiredRate;
     _danmaku.showOpening();
-    if (!switching) {
+    if (changed) {
       final index = _danmaku.lines.indexWhere(
         (l) => l.episodes.contains(episode),
       );
@@ -1073,12 +1179,14 @@ class _CozyWatchState extends State<CozyWatch> {
           isQuarkExcerpt(_player.state.duration, playback.sourceDuration)) {
         throw const QuarkShareError('转存后的画质仍只返回短片段');
       }
+      _recording = true;
       if (enableRoom) _enableRoom();
       unawaited(_danmaku.mediaReady(_player));
       if (keepPaused && !roomLoad) await _player.pause();
       if (!switching) {
         unawaited(
           _danmaku.load(
+            restore: restore ?? _savedComments,
             supplied: playback.danmaku,
             inline: playback.inlineDanmaku,
           ),
@@ -1169,6 +1277,11 @@ class _CozyWatchState extends State<CozyWatch> {
 
   @override
   void dispose() {
+    _record();
+    _recording = false;
+    WidgetsBinding.instance.removeObserver(this);
+    _checkpoint?.cancel();
+    unawaited(_onPause?.cancel());
     unawaited(_completion?.cancel());
     unawaited(_previewDuration?.cancel());
     _scroll.dispose();

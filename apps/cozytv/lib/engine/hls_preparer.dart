@@ -30,11 +30,12 @@ class CozyPreparedPlayback {
 /// changes, unrelated mirror guesses or external service. Keep a temporary VOD
 /// manifest only; media segments stream directly from the original publisher.
 class CozyHlsPreparer {
-  CozyHlsPreparer({http.Client? client})
+  CozyHlsPreparer({http.Client? client, this.filterAds = true})
     : _client = client ?? http.Client(),
       _ownsClient = client == null;
   final http.Client _client;
   final bool _ownsClient;
+  final bool filterAds;
   late final _probe = CozyMediaProbe(client: _client);
   bool _closed = false;
 
@@ -105,9 +106,32 @@ class CozyHlsPreparer {
 
     var available = const <CozyHlsQuality>[];
     var resolved = media;
+    String? filtered;
+    bool standalone = true;
     try {
       final qualities = await _probe.check(
         media,
+        inspectManifest: !filterAds
+            ? null
+            : (uri, text) {
+                if (text.contains('#EXT-X-MEDIA:')) standalone = false;
+                if (!standalone ||
+                    allowsAddress != null ||
+                    media.kind != CozyPlaybackKind.stream ||
+                    media.headers.keys.any(
+                      (k) => [
+                        'cookie',
+                        'authorization',
+                        'proxy-authorization',
+                      ].contains(k.toLowerCase()),
+                    )) {
+                  return text;
+                }
+                final cleaned = withoutCueAds(text);
+                if (cleaned == null) return text;
+                filtered = rewriteCozyHls(cleaned, uri, '');
+                return cleaned;
+              },
         allowsAddress: allowsAddress,
         timeout: remaining(),
         onBytes: onBytes,
@@ -120,6 +144,13 @@ class CozyHlsPreparer {
           onQualities?.call(options);
         },
       );
+      if (filtered != null) {
+        try {
+          return await _local(filtered!, resolved, qualities);
+        } on FileSystemException {
+          // Read-only or full temporary storage: retain the remote stream.
+        }
+      }
       return CozyPreparedPlayback(resolved, qualities: qualities);
     } on CozyMediaConnectionFailure catch (failure) {
       if (allowsAddress != null) rethrow;
@@ -153,36 +184,47 @@ class CozyHlsPreparer {
             playlist.contains('#EXT-X-STREAM-INF')) {
           throw const FormatException('仅支持修复可完整读取的点播分片清单');
         }
-        final repaired = rewriteCozyHls(playlist, manifest, failed.host);
-        if (_closed) throw StateError('播放准备已取消');
-        final directory = await Directory.systemTemp.createTemp('cozytv-hls-');
-        try {
-          final file = File('${directory.path}/index.m3u8');
-          await file.writeAsString(repaired, flush: true);
-          if (_closed) throw StateError('播放准备已取消');
-          return CozyPreparedPlayback(
-            CozyPlayback(
-              file.uri,
-              headers: resolved.headers,
-              danmaku: media.danmaku,
-              inlineDanmaku: media.inlineDanmaku,
-              kind: media.kind,
-              sourceDuration: media.sourceDuration,
-              originalIssue: media.originalIssue,
-              originalIssueCode: media.originalIssueCode,
-            ),
-            directory: directory,
-            qualities: available,
-          );
-        } catch (_) {
-          await directory.delete(recursive: true);
-          rethrow;
-        }
+        final repaired = rewriteCozyHls(
+          filterAds ? (withoutCueAds(playlist) ?? playlist) : playlist,
+          manifest,
+          failed.host,
+        );
+        return await _local(repaired, resolved, available);
       } catch (_) {
-        // Preserve the original actionable connection failure, never claim a
-        // repair worked when the origin candidate could not be verified.
         throw failure;
       }
+    }
+  }
+
+  Future<CozyPreparedPlayback> _local(
+    String repaired,
+    CozyPlayback resolved,
+    List<CozyHlsQuality> available,
+  ) async {
+    final media = resolved;
+    if (_closed) throw StateError('播放准备已取消');
+    final directory = await Directory.systemTemp.createTemp('cozytv-hls-');
+    try {
+      final file = File('${directory.path}/index.m3u8');
+      await file.writeAsString(repaired, flush: true);
+      if (_closed) throw StateError('播放准备已取消');
+      return CozyPreparedPlayback(
+        CozyPlayback(
+          file.uri,
+          headers: resolved.headers,
+          danmaku: media.danmaku,
+          inlineDanmaku: media.inlineDanmaku,
+          kind: media.kind,
+          sourceDuration: media.sourceDuration,
+          originalIssue: media.originalIssue,
+          originalIssueCode: media.originalIssueCode,
+        ),
+        directory: directory,
+        qualities: available,
+      );
+    } catch (_) {
+      await directory.delete(recursive: true);
+      rethrow;
     }
   }
 
@@ -228,6 +270,52 @@ class CozyHlsPreparer {
     _probe.close();
     if (_ownsClient) _client.close();
   }
+}
+
+// Never infer ads from a discontinuity alone: codec switches and chapter
+// boundaries use it too. Only strip complete, explicitly bounded breaks.
+String? withoutCueAds(String manifest) {
+  if (!manifest.contains('#EXT-X-CUE-OUT') ||
+      !manifest.trimRight().endsWith('#EXT-X-ENDLIST') ||
+      RegExp(
+        r'#EXT-X-(KEY|MAP|BYTERANGE|STREAM-INF|I-FRAMES-ONLY|DEFINE|MEDIA:)|URI=',
+      ).hasMatch(manifest)) {
+    return null;
+  }
+  final lines = <String>[];
+  bool inside = false;
+  int kept = 0, removed = 0;
+  double seconds = 0;
+  for (final row in const LineSplitter().convert(manifest)) {
+    final line = row.trim();
+    if (line == '#EXT-X-CUE-OUT' || line.startsWith('#EXT-X-CUE-OUT:')) {
+      if (inside) return null;
+      inside = true;
+      seconds = 0;
+      continue;
+    }
+    if (line == '#EXT-X-CUE-IN' || line.startsWith('#EXT-X-CUE-IN:')) {
+      if (!inside || seconds <= 0 || seconds > 180) return null;
+      inside = false;
+      continue;
+    }
+    if (inside) {
+      if (line.startsWith('#EXTINF:')) {
+        final d = double.tryParse(line.substring(8).split(',').first);
+        if (d == null || !d.isFinite || d <= 0) return null;
+        seconds += d;
+      }
+      if (line.isNotEmpty && !line.startsWith('#')) removed++;
+      continue;
+    }
+    if (line.isNotEmpty && !line.startsWith('#')) kept++;
+    if (line == '#EXT-X-DISCONTINUITY' && lines.lastOrNull?.trim() == line) {
+      continue;
+    }
+    lines.add(row);
+  }
+  if (inside || kept == 0 || removed == 0) return null;
+  return '${lines.join('\n')}\n';
 }
 
 bool canMirrorHlsHost(Uri manifest, Uri resource) {

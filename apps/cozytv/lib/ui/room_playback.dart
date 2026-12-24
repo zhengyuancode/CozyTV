@@ -94,7 +94,7 @@ class RoomPlayback implements RoomSyncHost {
       episode: video.match.number,
       season: video.match.season,
       revision: _revision,
-      position: state.position.inMilliseconds.clamp(0, duration),
+      position: player.programmePosition.inMilliseconds.clamp(0, duration),
       duration: duration,
       rate: state.rate.clamp(0.5, 3.0),
       playing: state.playing && !state.completed,

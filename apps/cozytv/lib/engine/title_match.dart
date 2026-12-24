@@ -6,6 +6,19 @@ bool cozyTitleMatches(String query, String title) {
   return expected == cozyTitleKey(title);
 }
 
+/// Catalogue search only. Keep episode/room identity comparisons strict.
+bool cozyTitleContains(String query, String title) {
+  final key = cozyTitleKey(query);
+  return key.isNotEmpty && cozyTitleKey(title).contains(key);
+}
+
+bool cozyFuzzySearch(String query, String title) {
+  if (cozySimilarTitle(query, title)) return true;
+  final base = cozyTitleKey(title)
+      .replaceFirst(RegExp(r'第[一二三四五六七八九十百0-9]+[季部]$'), '');
+  return base.isNotEmpty && cozySimilarTitle(query, base);
+}
+
 String cozyHalfWidth(String value) => String.fromCharCodes(
   value.runes.map(
     (r) => r == 0x3000

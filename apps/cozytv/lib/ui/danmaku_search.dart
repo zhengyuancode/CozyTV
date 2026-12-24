@@ -157,6 +157,12 @@ class _DanmakuSearchState extends State<DanmakuSearchDialog> {
     try {
       final track = await widget.client.track(episode, widget.positionMs());
       if (!mounted || !_current(request)) return;
+      if (track.episode.cid != episode.cid ||
+          track.episode.platform != episode.platform ||
+          track.episode.album != episode.album ||
+          episode.conflictingNumber) {
+        throw const FormatException('弹幕与选集不符');
+      }
       if (track.comments.isNotEmpty) {
         Navigator.pop<DanmakuSelection>(context, (
           title: _title.text.trim(),

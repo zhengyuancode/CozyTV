@@ -18,6 +18,7 @@ import 'ali_share_page.dart';
 import 'quark_account.dart';
 import 'quark_share_page.dart';
 import 'watch.dart';
+import '../engine/watch_history.dart';
 
 class CozyCloudTitle extends StatefulWidget {
   const CozyCloudTitle({
@@ -27,9 +28,13 @@ class CozyCloudTitle extends StatefulWidget {
     this.alternatives = const [],
     required this.ali,
     this.sourceAction,
+    this.history,
+    this.historySource,
   });
 
   final CozyVideo video;
+  final WatchEntry? history;
+  final CozySource? historySource;
   final CozyCloudShare share;
   final List<CozyCloudShare> alternatives;
   final CozyAliShareClient ali;
@@ -89,7 +94,7 @@ class _CozyCloudTitleState extends State<CozyCloudTitle> {
       try {
         if (drive.enabled == true) {
           final sweep = DriveTransfer(drive.session, drive.prefs);
-          await sweep.clean();
+          await sweep.clean(released: drive.played);
         }
       } catch (_) {
         // An uncertain copy stays untouched for manual review.
@@ -312,6 +317,9 @@ class _CozyCloudTitleState extends State<CozyCloudTitle> {
     if (_public case final drive?) {
       return CozyWatch.resolved(
         key: ValueKey(_generation),
+        history: _resume == null ? widget.history : null,
+        historySource: widget.historySource,
+        shareKey: watchFingerprint(widget.share.url.toString()),
         video: widget.video,
         sourceId: widget.share.provider.name,
         readDetail: () => drive.detail(widget.video),
@@ -333,6 +341,9 @@ class _CozyCloudTitleState extends State<CozyCloudTitle> {
     return _ready
         ? CozyWatch.resolved(
             video: widget.video,
+            history: widget.history,
+            historySource: widget.historySource,
+            shareKey: watchFingerprint(widget.share.url.toString()),
             readDetail: _readDetail,
             resolvePlayback: _resolve,
             quark: _isAli

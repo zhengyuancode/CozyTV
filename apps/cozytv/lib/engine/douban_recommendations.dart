@@ -31,6 +31,17 @@ abstract interface class CozyRecommendations {
 /// Douban's public movie recommendations, independent of playback sources.
 /// There is no documented total: pagination exposes next/previous, not a made-up
 /// page count. Access restrictions remain visible; no third-party proxy is used.
+enum DoubanCategory {
+  movie('电影', '热门'),
+  tv('电视剧', '热门'),
+  variety('综艺', '综艺'),
+  anime('日漫', '日本动画'),
+  documentary('纪录片', '纪录片');
+
+  const DoubanCategory(this.label, this.tag);
+  final String label, tag;
+}
+
 class CozyDoubanRecommendations implements CozyRecommendations {
   CozyDoubanRecommendations({
     http.Client? client,
@@ -40,7 +51,8 @@ class CozyDoubanRecommendations implements CozyRecommendations {
   final http.Client _client;
   final int pageSize;
   final Duration timeout;
-  final _cache = <int, (DateTime, CozyRecommendationPage)>{};
+  DoubanCategory category = DoubanCategory.movie;
+  final _cache = <(DoubanCategory, int), (DateTime, CozyRecommendationPage)>{};
   bool _closed = false;
   static const headers = {
     'User-Agent': 'Mozilla/5.0',
@@ -64,15 +76,16 @@ class CozyDoubanRecommendations implements CozyRecommendations {
     if (page < 1 || pageSize < 1 || pageSize > 100) {
       throw ArgumentError('分页参数无效');
     }
-    final cached = _cache[page];
+    final key = (category, page);
+    final cached = _cache[key];
     if (!refresh &&
         cached != null &&
         DateTime.now().difference(cached.$1) < const Duration(minutes: 15)) {
       return cached.$2;
     }
     final uri = Uri.https('movie.douban.com', '/j/search_subjects', {
-      'type': 'movie',
-      'tag': '热门',
+      'type': category == DoubanCategory.movie ? 'movie' : 'tv',
+      'tag': category.tag,
       'sort': 'recommend',
       'page_limit': '$pageSize',
       'page_start': '${(page - 1) * pageSize}',
@@ -138,7 +151,7 @@ class CozyDoubanRecommendations implements CozyRecommendations {
       hasMore: subjects.length >= pageSize,
     );
     if (_cache.length >= 8) _cache.remove(_cache.keys.first);
-    _cache[page] = (DateTime.now(), result);
+    _cache[key] = (DateTime.now(), result);
     return result;
   }
 

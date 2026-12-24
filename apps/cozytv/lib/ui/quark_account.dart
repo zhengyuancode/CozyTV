@@ -413,7 +413,7 @@ Future<bool?> confirmTemporaryPlayback(
     content: SingleChildScrollView(
       child: Text(
         '直连失败或疑似只能试看时，将当前选集保存到夸克网盘 CozyTV/临时播放 下的独立子目录，占用网盘空间。画质取决于账号和文件权限。\n\n'
-        '最近两集可重复播放。超过两集或停止使用满 24 小时后，应用运行且账号可用时会自动清理。无法核实的文件会保留。\n\n'
+        '退出播放后后台核对并清理。意外中断时可能保留 24 小时，需应用运行且账号可用。无法核实的文件会保留。\n\n'
         '${manual
             ? "将核对当前账号并开启自动临时转存。若只能核实本次登录，重新登录需再次授权。"
             : sessionOnly
@@ -566,8 +566,8 @@ class _TransferSettingsState extends State<_TransferSettings> {
         onChanged: _busy ? null : (value) => _update(enable: value),
         subtitle: Text(
           _sessionOnly
-              ? '仅限本次登录。保留最近两集，停止使用满 24 小时后自动清理。请在换号或退出登录前清理。'
-              : '直连失败或只有短预览时自动转存。保留最近两集，停止使用满 24 小时后自动清理。关闭后仍会清理已有副本。',
+              ? '仅限本次登录。退出播放后自动核对并清理。请在换号或退出登录前清理。'
+              : '直连失败或只有短预览时自动转存。退出播放后自动核对并清理。关闭后仍会清理已有副本。',
         ),
       ),
       ListTile(

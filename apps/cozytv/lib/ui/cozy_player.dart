@@ -14,15 +14,63 @@ bool quarkMediaExpired(String error) => RegExp(
   caseSensitive: false,
 ).hasMatch(error);
 
+// Some VOD discontinuities report the ad's clock near zero. Hold the last
+// programme timestamp until it returns, or a bounded grace period expires.
+class ProgrammeClock {
+  Duration? _anchor;
+  final _wait = Stopwatch();
+  void reset() {
+    _anchor = null;
+    _wait
+      ..stop()
+      ..reset();
+  }
+
+  Duration update(Duration raw) {
+    final last = _anchor;
+    if (last != null &&
+        last >= const Duration(seconds: 12) &&
+        (raw < const Duration(seconds: 3) || _wait.isRunning) &&
+        raw + const Duration(seconds: 5) < last &&
+        _wait.elapsed < const Duration(seconds: 90)) {
+      _wait.start();
+      return last;
+    }
+    reset();
+    _anchor = raw;
+    return raw;
+  }
+}
+
+extension PlaybackProgress on Player {
+  Stream<Duration> get programmePositions => this is CozyPlayer
+      ? (this as CozyPlayer)._positions.stream
+      : stream.position;
+  Duration get programmePosition => this is CozyPlayer
+      ? (this as CozyPlayer)._lastPosition ?? state.position
+      : state.position;
+}
+
 /// Keep keyboard, gesture and timeline seeks on the same recovery path.
 class CozyPlayer extends Player {
   CozyPlayer({required this.onFailure, super.platformPlayer}) {
     _errors = stream.error.listen(_handleError);
+    _positionEvents = stream.position.listen((raw) {
+      _lastPosition = _clock.update(raw);
+      _positions.add(_lastPosition!);
+    });
     _playing = stream.playing.listen((_) => _updateCache());
     _duration = stream.duration.listen((_) => _updateCache());
-    _completed = stream.completed.listen((_) => _updateCache());
+    _completed = stream.completed.listen((ended) {
+      if (ended) _clock.reset();
+      _updateCache();
+    });
   }
 
+  final _clock = ProgrammeClock();
+  final _positions = StreamController<Duration>.broadcast();
+  late final StreamSubscription<Duration> _positionEvents;
+  Duration? _lastPosition;
   final void Function(String) onFailure;
   late final StreamSubscription<String> _errors;
   StreamSubscription<Duration>? _progress;
@@ -43,6 +91,8 @@ class CozyPlayer extends Player {
   }
 
   void _closeCache() {
+    _clock.reset();
+    _lastPosition = null;
     _generation++;
     _cache?.dispose();
     _cache = null;
@@ -104,7 +154,7 @@ class CozyPlayer extends Player {
     }
   }
 
-  Duration get retryPosition => _target ?? state.position;
+  Duration get retryPosition => _target ?? programmePosition;
 
   void resetSeek() {
     _buffer?.cancel();
@@ -130,6 +180,8 @@ class CozyPlayer extends Player {
         ? end
         : duration;
     resetSeek();
+    _clock.reset();
+    _lastPosition = null;
     _target = target;
     _monitor(target, '跳转后长时间没有缓冲进展，请重试或降低清晰度');
     try {
@@ -208,6 +260,8 @@ class CozyPlayer extends Player {
   Future<void> dispose() async {
     resetSeek();
     _closeCache();
+    await _positionEvents.cancel();
+    unawaited(_positions.close());
     await _playing.cancel();
     await _completed.cancel();
     await _duration.cancel();

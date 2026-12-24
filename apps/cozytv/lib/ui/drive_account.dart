@@ -130,7 +130,7 @@ class _CozyDriveAccountState extends State<CozyDriveAccount> {
             SwitchListTile(
               title: const Text('自动转存当前视频并播放'),
               subtitle: const Text(
-                '开启后会在此账号根目录创建 CozyTV_play_ 开头的独立目录，占用网盘空间。每次只转存选中的视频，优先播放原文件。超过 24 小时未用的副本在下次使用时核对并清理。请仅转存有权保存的内容。',
+                '开启后会在此账号根目录创建 CozyTV_play_ 开头的独立目录，占用网盘空间。每次只转存选中的视频，优先播放原文件。退出播放后核对并清理本次副本。中断时在下次使用时检查超过 24 小时的副本。请仅转存有权保存的内容。',
               ),
               value: drive.enabled == true,
               onChanged: _busy

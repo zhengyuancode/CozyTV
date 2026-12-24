@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:http/http.dart' as http;
 
@@ -42,7 +43,7 @@ class CozySourceChecker {
   final Duration timeout;
   final Duration budget;
   bool _closed = false;
-  late final _probe = CozyHlsPreparer(client: _client);
+  late final _probe = CozyHlsPreparer(client: _client, filterAds: false);
 
   Future<CozySourceCheck> check(CozySource source) async {
     if (source.isCloudCatalog) {
@@ -229,10 +230,17 @@ class CozySourceChecker {
       }
     }
 
+    // Reserve one lane for JS. Mobile devices have less headroom for
+    // concurrent sockets and playlist decoding.
+    final limit = Platform.isIOS || Platform.isAndroid ? 4 : 6;
     final queue = network.iterator;
     await Future.wait([
       if (scripts.isNotEmpty) worker(scripts.iterator),
-      for (var i = 0; i < (scripts.isEmpty ? 6 : 5) && i < network.length; i++)
+      for (
+        var i = 0;
+        i < (scripts.isEmpty ? limit : limit - 1) && i < network.length;
+        i++
+      )
         worker(queue),
     ]);
     return stopped() ? [] : results.whereType<CozySourceCheck>().toList();

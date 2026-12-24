@@ -740,6 +740,19 @@ void main() {
     server.uid = 'two';
     expect(await server.drive().enabled(), isNull);
   });
+  test(
+    'exit releases just the verified copy for the next automatic sweep',
+    () async {
+      final drive = server.drive();
+      await drive.setEnabled(true);
+      await drive.playback(server.share, await server.select());
+      await drive.close(cleanAfterPlayback: true);
+      await server.drive().cleanPending(expiredOnly: true);
+      expect(server.calls.where((op) => op == 'delete'), hasLength(1));
+      expect(server.folders['tmp']!.single['fid'], 'personal');
+      expect(await server.drive().pending(), isFalse);
+    },
+  );
   test('only selected episode is saved, quality change reuses it, manual cleanup only deletes verified copy', () async {
     final drive = server.drive();
     final file = await server.select();

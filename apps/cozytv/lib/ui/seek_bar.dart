@@ -1,6 +1,8 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
 
+import 'cozy_player.dart';
+
 class CozySeekBar extends StatefulWidget {
   const CozySeekBar({super.key, required this.player});
 
@@ -48,8 +50,8 @@ class _CozySeekBarState extends State<CozySeekBar> {
       final duration = total.data ?? Duration.zero;
       final milliseconds = duration.inMilliseconds;
       return StreamBuilder<Duration>(
-        stream: widget.player.stream.position,
-        initialData: widget.player.state.position,
+        stream: widget.player.programmePositions,
+        initialData: widget.player.programmePosition,
         builder: (context, progress) {
           final position = progress.data?.inMilliseconds ?? 0;
           final value = milliseconds <= 0

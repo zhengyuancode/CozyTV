@@ -47,6 +47,23 @@ CozySourceDiscovery discovery(http.Client client, {int maxCandidates = 300}) {
 
 void main() {
   test(
+    'network failures identify GitHub without exposing config paths',
+    () async {
+      final service = discovery(
+        MockClient((r) async => throw http.ClientException('offline', r.url)),
+      );
+      addTearDown(service.close);
+      final report = await service.discover([Uri.parse(file)]);
+      expect(report.networkIssues.single, contains('网络不可达'));
+      expect(report.networkIssues.single, contains('api.github.com'));
+      expect(
+        report.networkIssues.single,
+        contains('raw.githubusercontent.com'),
+      );
+      expect(report.networkIssues.single, isNot(contains('jsm.json')));
+    },
+  );
+  test(
     'GitHub API fallback retrieves a manifest after raw HTTP failures',
     () async {
       final service = discovery(

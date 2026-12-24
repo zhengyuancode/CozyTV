@@ -1,5 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
+
+import 'package:http/io_client.dart';
 
 import 'package:http/http.dart' as http;
 
@@ -93,6 +96,7 @@ Iterable<T> cozyInterleave<T>(Iterable<Iterable<T>> groups) sync* {
 
 class CozyDiscoveryReport {
   CozyDiscoveryReport();
+  final networkIssues = <String>{};
   final accepted = <CozySource>[];
   CozyCatalogPlan? _plan;
   final _managedChecks = <CozySourceCheck>[];
@@ -122,6 +126,7 @@ class CozyDiscoveryReport {
 class CozySourceDiscovery {
   factory CozySourceDiscovery({
     http.Client? client,
+    String? systemProxy,
     CozyEngine? engine,
     CozySourceChecker? checker,
     CozyCloudCatalog? catalog,
@@ -130,7 +135,16 @@ class CozySourceDiscovery {
   }) {
     final actualEngine = engine ?? CozyHttpEngine();
     return CozySourceDiscovery._(
-      client ?? http.Client(),
+      client ??
+          (systemProxy == null
+              ? http.Client()
+              : IOClient(
+                  HttpClient()
+                    ..findProxy = (uri) {
+                      final proxy = HttpClient.findProxyFromEnvironment(uri);
+                      return proxy == 'DIRECT' ? systemProxy : proxy;
+                    },
+                )),
       actualEngine,
       catalog,
       checker ?? CozySourceChecker(engine: actualEngine, catalog: catalog),
@@ -166,10 +180,15 @@ class CozySourceDiscovery {
     }
   }
 
+  final networkIssues = <String>{};
+
   Future<Map<String, dynamic>> _fetch(Uri uri) async {
     try {
       return await _read(uri);
     } on CozyHttpException {
+      if (_closed) rethrow;
+      return _read(_contentsApi(uri), rawApi: true);
+    } on IOException {
       if (_closed) rethrow;
       return _read(_contentsApi(uri), rawApi: true);
     } on http.ClientException {
@@ -228,6 +247,7 @@ class CozySourceDiscovery {
     List<Uri> repositories, {
     void Function(String message, int completed, int total)? onProgress,
   }) async {
+    networkIssues.clear();
     passed = 0;
     final finish = _finish = Completer<void>();
     final report = CozyDiscoveryReport();
@@ -248,6 +268,18 @@ class CozySourceDiscovery {
           final configUri = cozyRepositoryUri(uri.toString());
           return (configUri, await _fetch(configUri), null);
         } catch (e) {
+          final reason = switch (e) {
+            TimeoutException() => '连接超时',
+            CozyHttpException() => 'HTTP ${e.statusCode}',
+            http.ClientException() || IOException() => '网络不可达',
+            _ => null,
+          };
+          if (reason != null) {
+            final message =
+                'GitHub 配置读取失败（raw.githubusercontent.com、api.github.com）· $reason';
+            networkIssues.add(message);
+            report.networkIssues.add(message);
+          }
           return (uri, <String, dynamic>{}, e);
         } finally {
           fetched++;
@@ -380,6 +412,40 @@ class CozySourceDiscovery {
         },
       );
       await Future.any<void>([batch.then<void>((_) {}), finish.future]);
+      // Retry a bounded number of slow HTTP probes once, off the busy queue.
+      final slow = results.values
+          .where(
+            (r) =>
+                r.timedOut &&
+                r.status != CozySourceStatus.reachable &&
+                !r.source.isScript &&
+                !(plan?.manages(r.source) ?? false),
+          )
+          .take(2)
+          .toList();
+      if (!_closed && !finish.isCompleted && slow.isNotEmpty) {
+        onProgress?.call(
+          '正在复查 ${slow.length} 个超时源',
+          results.length,
+          candidates.length,
+        );
+        await Future.any<void>([
+          finish.future,
+          Future.wait(
+            slow.map((r) async {
+              final retry = await _checker
+                  .check(r.source)
+                  .timeout(const Duration(seconds: 12), onTimeout: () => r);
+              if (!_closed &&
+                  !finish.isCompleted &&
+                  retry.status == CozySourceStatus.reachable) {
+                results[r.source] = retry;
+                passed++;
+              }
+            }),
+          ).then<void>((_) {}),
+        ]);
+      }
     }
     if (finish.isCompleted) {
       final remaining = candidates.length - results.length;

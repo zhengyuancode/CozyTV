@@ -18,6 +18,7 @@ import 'room_panel.dart';
 import 'room_chat.dart';
 import 'room_playback.dart';
 import 'danmaku_overlay.dart';
+import 'cozy_player.dart';
 
 class CozyDanmaku extends ChangeNotifier {
   CozyDanmaku({CozyDanmakuClient? client})
@@ -88,8 +89,8 @@ class CozyDanmaku extends ChangeNotifier {
       if (_selected.length > 1) _rebuildComments();
     }
 
-    _clock.value = player.state.position.inMilliseconds;
-    _position = player.stream.position.listen((value) {
+    _clock.value = player.programmePosition.inMilliseconds;
+    _position = player.programmePositions.listen((value) {
       if (_disposed || token != _mediaRequest) return;
       _clock.value = value.inMilliseconds;
       unawaited(_updateWindow());
@@ -117,6 +118,7 @@ class CozyDanmaku extends ChangeNotifier {
     }
   }
 
+  bool restoreFailed = false;
   bool loading = false;
   String? status;
   String _title = '';
@@ -319,8 +321,26 @@ class CozyDanmaku extends ChangeNotifier {
   Uri? _supplied;
   String? _inline;
 
-  Future<void> load({Uri? supplied, String? inline}) async {
+  Map<String, Object> snapshot() => {
+    'style': settings.style.packet,
+    'offset': settings.offsetMs,
+    'tracks': [
+      for (final p in _localSelection)
+        if (_tracks[p]?.episode case final e?)
+          {
+            'p': p.name,
+            'id': e.cid,
+            'album': e.album,
+            'title': e.title,
+            'subtitle': e.subtitle,
+            'seconds': (e.timeline.durationMs ?? 0) ~/ 1000,
+          },
+    ],
+  };
+
+  Future<void> load({Uri? supplied, String? inline, Map? restore}) async {
     if (_disposed) return;
+    restoreFailed = false;
     _supplied = supplied;
     _inline = inline;
     // Reconnecting or changing quality on the same video keeps the chosen
@@ -344,6 +364,58 @@ class CozyDanmaku extends ChangeNotifier {
       _online = prefs.getBool(_onlineKey) ?? false;
       _multi = prefs.getBool(_multiKey) ?? false;
       settings.bind(prefs, [_scope, _title, _episode, 'source']);
+      if (restore?['tracks'] case final List tracks when tracks.isNotEmpty) {
+        if (!_online) {
+          status = '联网弹幕已关闭';
+          return;
+        }
+        for (final row in tracks.whereType<Map>().take(5)) {
+          final p = DanmakuPlatform.values
+              .where((p) => p.name == row['p'])
+              .firstOrNull;
+          final id = row['id'], album = row['album'];
+          if (p == null ||
+              (!_multi && p != DanmakuPlatform.bili) ||
+              id is! String ||
+              album is! String ||
+              !RegExp(r'^[\w=-]{1,100}$').hasMatch(id) ||
+              !RegExp(r'^[\w=-]{0,100}$').hasMatch(album)) {
+            continue;
+          }
+          try {
+            final ep = DanmakuEpisode.platform(
+              p,
+              id,
+              row['title'],
+              album: album,
+              subtitle: row['subtitle'],
+              seconds: row['seconds'],
+            );
+            final track = await _client.track(ep, positionMs);
+            if (request != _request) return;
+            _tracks[p] = track;
+            _localSelection.add(p);
+          } catch (_) {
+            if (request != _request) return;
+          }
+        }
+        if (_localSelection.isEmpty) {
+          restoreFailed = true;
+          status = '原弹幕暂不可用，请重新选择';
+          return;
+        }
+        _matched = true;
+        final first = _tracks.values.first;
+        _manual = (
+          title: _title,
+          filter: first.episode.title,
+          episode: first.episode,
+          track: first,
+          merge: _localSelection.length > 1,
+        );
+        _bindSelection();
+        return;
+      }
       if (inline != null) {
         try {
           comments = parseCozyDanmaku(inline, onTimeline: capture);
@@ -399,6 +471,7 @@ class CozyDanmaku extends ChangeNotifier {
       if (_request == request) status = '联网弹幕暂不可用';
     } finally {
       if (_request == request) {
+        if (restore != null) settings.restore(restore);
         loading = false;
         notifyListeners();
       }
@@ -441,11 +514,22 @@ class CozyDanmaku extends ChangeNotifier {
       return;
     }
     _request++;
+    restoreFailed = false;
     _manual = choice;
     _matched = true;
     status = null;
     _prefs = prefs;
-    if (!choice.merge) _localSelection.clear();
+    if (!choice.merge) {
+      _localSelection.clear();
+      _tracks.clear();
+    } else {
+      final n = choice.episode.number;
+      _tracks.removeWhere(
+        (p, t) =>
+            n != null && t.episode.number != null && t.episode.number != n,
+      );
+      _localSelection.retainAll(_tracks.keys);
+    }
     _tracks[choice.episode.platform] = choice.track;
     _localSelection.add(choice.episode.platform);
     _bindSelection();
@@ -839,6 +923,16 @@ class CozyDanmaku extends ChangeNotifier {
         ),
       ),
     ];
+    String timeLabel(Duration d) =>
+        d.toString().split('.').first.replaceFirst(RegExp(r'^0:'), '');
+    final elapsed = StreamBuilder<Duration>(
+      stream: player.programmePositions,
+      initialData: player.programmePosition,
+      builder: (_, snapshot) => Text(
+        '${timeLabel(snapshot.data ?? Duration.zero)} / ${timeLabel(player.state.duration)}',
+        style: const TextStyle(color: Colors.white, fontSize: 12),
+      ),
+    );
     final timeline = Expanded(
       child: Builder(
         builder: (context) {
@@ -857,7 +951,7 @@ class CozyDanmaku extends ChangeNotifier {
         final buttons = [
           const MaterialDesktopPlayOrPauseButton(),
           const MaterialDesktopVolumeButton(),
-          const MaterialDesktopPositionIndicator(),
+          elapsed,
           timeline,
           const MaterialDesktopFullscreenButton(),
         ];
@@ -879,11 +973,7 @@ class CozyDanmaku extends ChangeNotifier {
         );
       case TargetPlatform.android:
       case TargetPlatform.iOS:
-        final buttons = [
-          const MaterialPositionIndicator(),
-          timeline,
-          const MaterialFullscreenButton(),
-        ];
+        final buttons = [elapsed, timeline, const MaterialFullscreenButton()];
         return MaterialVideoControlsTheme(
           normal: kDefaultMaterialVideoControlsThemeData.copyWith(
             topButtonBar: top,
@@ -901,7 +991,7 @@ class CozyDanmaku extends ChangeNotifier {
             primaryButtonBar: [
               IconButton(
                 onPressed: () => player.seek(
-                  player.state.position - const Duration(seconds: 10),
+                  player.programmePosition - const Duration(seconds: 10),
                 ),
                 icon: const Icon(
                   Icons.replay_10,
@@ -914,7 +1004,7 @@ class CozyDanmaku extends ChangeNotifier {
               const SizedBox(width: 24),
               IconButton(
                 onPressed: () => player.seek(
-                  player.state.position + const Duration(seconds: 10),
+                  player.programmePosition + const Duration(seconds: 10),
                 ),
                 icon: const Icon(
                   Icons.forward_10,

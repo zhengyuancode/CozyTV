@@ -223,6 +223,7 @@ class QuarkTemporaryDrive {
   }
 
   Future<void> _touch(Map record) async {
+    record.remove('released');
     record['used'] = now().millisecondsSinceEpoch;
     _records.remove(record);
     _records.insert(0, record);
@@ -242,7 +243,10 @@ class QuarkTemporaryDrive {
     var retained = 0;
     for (final r in _records) {
       if (r['protected'] == true) continue;
-      if (_candidate(r) && r['used'] > cutoff && retained++ < capacity) {
+      if (_candidate(r) &&
+          r['released'] != true &&
+          r['used'] > cutoff &&
+          retained++ < capacity) {
         continue;
       }
       yield r;
@@ -1421,9 +1425,10 @@ class QuarkTemporaryDrive {
   }
 
   Future<void>? _closing;
-  Future<void> close() => _closing ??= _close();
+  Future<void> close({bool cleanAfterPlayback = false}) =>
+      _closing ??= _close(cleanAfterPlayback);
 
-  Future<void> _close() async {
+  Future<void> _close(bool cleanAfterPlayback) async {
     _disposed = true;
     try {
       try {
@@ -1431,7 +1436,14 @@ class QuarkTemporaryDrive {
       } catch (_) {}
       await _stream?.close();
       await _closeRenditions();
-      if (_lock != null && _savedId != null) await _touch(_copy!);
+      if (_lock != null && _savedId != null) {
+        if (cleanAfterPlayback) {
+          _copy!['released'] = true;
+          await _persist();
+        } else {
+          await _touch(_copy!);
+        }
+      }
     } catch (_) {
       // The account page and the next launch can retry with the same ID.
     } finally {
