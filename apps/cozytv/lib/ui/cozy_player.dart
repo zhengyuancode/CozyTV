@@ -20,16 +20,19 @@ bool cozyNetworkReadFailure(String message) => RegExp(
 
 /// Keep keyboard, gesture and timeline seeks on the same recovery path.
 class CozyPlayer extends Player {
-  CozyPlayer({required this.onFailure, super.platformPlayer}) {
+  CozyPlayer({required this.onFailure, this.reopenAt, super.platformPlayer}) {
     _errors = stream.error.listen(_handleError);
     _clock = stream.position.listen(_observe);
     _length = stream.duration.listen(_durationChanged);
     _completed = stream.completed.listen((done) {
-      if (done) _clearClock();
+      if (done && interruption.value?.pinned != true) _clearClock();
     });
   }
 
   final void Function(String) onFailure;
+  final void Function(Duration)? reopenAt;
+  final jumping = ValueNotifier(false);
+  Timer? _verifyJump;
   late final StreamSubscription<String> _errors;
   StreamSubscription<Duration>? _progress;
   Timer? _grace;
@@ -61,6 +64,7 @@ class CozyPlayer extends Player {
 
   CozyBreak? _dismissed;
   void dismissInterruption() {
+    if (jumping.value) resetSeek();
     _dismissed = interruption.value?.range;
     _clearClock();
   }
@@ -111,7 +115,11 @@ class CozyPlayer extends Player {
       );
       return;
     }
-    _total = raw.duration;
+    // The duration event for an insert may precede its first position event.
+    // Do not replace the movie duration with a clock shorter than its position.
+    if (raw.duration > position || _total == Duration.zero) {
+      _total = raw.duration;
+    }
     final range = _breaks.at(position, _total, reset: false);
     if (_dismissed != range) _dismissed = null;
     interruption.value = range == null || range == _dismissed
@@ -149,6 +157,9 @@ class CozyPlayer extends Player {
   Duration get retryPosition => _target ?? state.position;
 
   void resetSeek() {
+    _verifyJump?.cancel();
+    _verifyJump = null;
+    jumping.value = false;
     _buffer?.cancel();
     _buffer = null;
     _grace?.cancel();
@@ -160,25 +171,59 @@ class CozyPlayer extends Player {
 
   @override
   Future<void> seek(Duration duration) async {
+    final item = interruption.value;
     final end = state.duration;
-    if (end <= Duration.zero || interruption.value?.canSeek == false) return;
+    if (end <= Duration.zero) return;
     final target = duration < Duration.zero
         ? Duration.zero
         : duration > end
         ? end
         : duration;
+    if (item?.pinned == true && reopenAt != null) {
+      // A reset can keep the same reported duration. Even then, seeking the
+      // live decoder may advance only the ad. Reopen the selected episode.
+      resetSeek();
+      reopenAt!(target);
+      return;
+    }
+    if (item?.canSeek == false) return;
     resetSeek();
-    _clearClock();
+    if (item == null) {
+      _clearClock();
+    } else {
+      jumping.value = true;
+      void verify() {
+        if (_target != target || !jumping.value) return;
+        if (super.state.buffering) {
+          _verifyJump = Timer(const Duration(seconds: 2), verify);
+          return;
+        }
+        _recoverJump(target);
+      }
+
+      _verifyJump = Timer(const Duration(seconds: 4), verify);
+    }
     _target = target;
     _monitor(target, '跳转后长时间没有缓冲进展，请重试或降低清晰度');
     try {
       await super.seek(target);
     } catch (_) {
       if (_target == target) {
+        if (jumping.value) {
+          _recoverJump(target);
+          return;
+        }
         onFailure('无法跳转到指定位置');
         resetSeek();
       }
     }
+  }
+
+  void _recoverJump(Duration target) {
+    resetSeek();
+    // A fresh open is attempted only for an explicit user jump. It never
+    // initiates another seek, even if the provider ignores the start offset.
+    reopenAt?.call(target);
   }
 
   // Only time out a stalled request. New buffered media renews the window.
@@ -201,6 +246,18 @@ class CozyPlayer extends Player {
       }
     });
     _progress = stream.position.listen((position) {
+      if (jumping.value) {
+        final item = interruption.value;
+        final delta = position - target;
+        if (item == null ||
+            (super.state.duration - item.total).abs() >
+                const Duration(seconds: 2) ||
+            delta < const Duration(milliseconds: -350) ||
+            delta > const Duration(seconds: 5)) {
+          first = null;
+          return;
+        }
+      }
       if (first == null ||
           position < first! ||
           position - first! > const Duration(seconds: 2)) {
@@ -208,6 +265,7 @@ class CozyPlayer extends Player {
       }
       if (!state.buffering &&
           position - first! >= const Duration(milliseconds: 500)) {
+        if (jumping.value) _clearClock();
         resetSeek();
       }
     });
@@ -249,6 +307,7 @@ class CozyPlayer extends Player {
     await _length.cancel();
     await _completed.cancel();
     interruption.dispose();
+    jumping.dispose();
     await _errors.cancel();
     await super.dispose();
   }

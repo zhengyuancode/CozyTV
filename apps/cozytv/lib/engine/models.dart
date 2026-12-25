@@ -276,6 +276,7 @@ class CozyPlayback {
     this.inlineDanmaku,
     this.kind = CozyPlaybackKind.stream,
     this.previewReason,
+    this.sourceDuration,
     this.renditions = const {},
   });
   final Map<String, Uri> renditions;
@@ -291,12 +292,20 @@ class CozyPlayback {
               : CozyPlaybackKind.driveTranscode
         : kind,
     previewReason: previewReason,
+    sourceDuration: sourceDuration,
     danmaku: danmaku,
     inlineDanmaku: inlineDanmaku,
     renditions: renditions,
   );
   final CozyPlaybackKind kind;
   final String? previewReason;
+  final Duration? sourceDuration;
+  static bool isExcerpt(Duration? actual, Duration? expected) =>
+      expected != null &&
+      expected > const Duration(minutes: 4) &&
+      actual != null &&
+      actual > Duration.zero &&
+      actual <= const Duration(seconds: 150);
   String get previewLabel =>
       previewReason == null ? '网盘分享预览' : '分享预览 · $previewReason';
   final Uri url;

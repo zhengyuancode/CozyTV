@@ -11,12 +11,13 @@ plist="$app/Info.plist"
 version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$plist")
 number=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$plist")
 identifier=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$plist")
-out="${COZY_IPA_DIR:-$PWD/build/ios/ipa}"
+out="$cozy_ipa_dir"
 mkdir -p "$out"
 tmp=$(mktemp -d "$out/.package.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 mkdir "$tmp/Payload"
 ditto --norsrc --noextattr "$app" "$tmp/Payload/Runner.app"
-(cd "$tmp" && /usr/bin/zip -qry CozyTV.ipa Payload && /usr/bin/unzip -tq CozyTV.ipa)
-mv -f "$tmp/CozyTV.ipa" "$out/CozyTV.ipa"
+(cd "$tmp" && /usr/bin/zip -qry CozyTV.ipa Payload)
+COZY_IPA_DIR="$tmp" bash tool/check_ipa.sh
+cozy_publish_installer "$tmp" "$out" CozyTV.ipa
 printf '%s %s (%s)\n%s\n' "$identifier" "$version" "$number" "$out/CozyTV.ipa"

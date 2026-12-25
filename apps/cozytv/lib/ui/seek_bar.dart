@@ -2,6 +2,18 @@ import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
 
 import 'cozy_player.dart';
+import '../engine/models.dart';
+
+String cloudVideoLabel(CozyPlayback media, Duration actual) {
+  final preview = media.kind == CozyPlaybackKind.sharePreview;
+  final source = media.sourceDuration;
+  if (CozyPlayback.isExcerpt(actual, source)) {
+    final note = preview ? '分享预览' : '转码片段';
+    return '$note仅 ${cozyTime(actual)}，文件时长 ${cozyTime(source!)}'
+        '${media.previewReason == null ? "" : " · ${media.previewReason}"}';
+  }
+  return preview ? media.previewLabel : '网盘转码';
+}
 
 String cozyTime(Duration time) {
   final clock = time.toString().split('.').first;
@@ -16,45 +28,51 @@ class CozyBreakActions extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final range = item.range;
-    final target = range?.end ?? item.anchor + const Duration(seconds: 15);
     final time = cozyTime(item.anchor);
     const style = TextStyle(color: Colors.white, fontSize: 13);
-    return Material(
-      color: Colors.black87,
-      borderRadius: BorderRadius.circular(24),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          if (!item.canSeek)
-            Padding(
-              padding: const EdgeInsets.only(left: 14),
-              child: Text('正片 $time · 等待恢复', style: style),
-            )
-          else ...[
-            if (item.pinned)
-              TextButton(
-                onPressed: () => player.seek(item.anchor),
-                child: Text('回到 $time', style: style),
-              ),
-            if (target < item.total)
-              TextButton(
-                onPressed: () => player.seek(target),
-                child: Text(
-                  range == null
-                      ? '从这里 +15 秒'
-                      : range.marked
-                      ? '跳过广告'
-                      : '跳至 ${cozyTime(target)}',
-                  style: style.copyWith(color: const Color(0xffcae99f)),
+    return ValueListenableBuilder(
+      valueListenable: player.jumping,
+      builder: (_, jumping, _) => Material(
+        color: Colors.black87,
+        borderRadius: BorderRadius.circular(24),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (jumping)
+              const Padding(
+                padding: EdgeInsets.only(left: 14),
+                child: Text('正在跳转到正片…', style: style),
+              )
+            else if (!item.canSeek && player.reopenAt == null)
+              Padding(
+                padding: const EdgeInsets.only(left: 14),
+                child: Text('正片 $time · 等待恢复', style: style),
+              )
+            else ...[
+              if (item.pinned && range?.marked != true)
+                TextButton(
+                  onPressed: () => player.seek(item.anchor),
+                  child: Text(
+                    player.reopenAt == null ? '回到 $time' : '继续正片 $time',
+                    style: style,
+                  ),
                 ),
-              ),
+              if (range != null && range.end < item.total)
+                TextButton(
+                  onPressed: () => player.seek(range.end),
+                  child: Text(
+                    range.marked ? '跳过广告' : '跳至 ${cozyTime(range.end)}',
+                    style: style.copyWith(color: const Color(0xffcae99f)),
+                  ),
+                ),
+            ],
+            IconButton(
+              tooltip: '关闭提示并跟随当前进度',
+              onPressed: player.dismissInterruption,
+              icon: const Icon(Icons.close, color: Colors.white70, size: 17),
+            ),
           ],
-          IconButton(
-            tooltip: '关闭提示并跟随当前进度',
-            onPressed: player.dismissInterruption,
-            icon: const Icon(Icons.close, color: Colors.white70, size: 17),
-          ),
-        ],
+        ),
       ),
     );
   }
@@ -118,7 +136,11 @@ class _CozySeekBarState extends State<CozySeekBar> {
               ? 0.0
               : (_dragPosition ?? position / milliseconds).clamp(0.0, 1.0);
           final enabled =
-              milliseconds > 0 && !_seeking && widget.hold?.canSeek != false;
+              milliseconds > 0 &&
+              !_seeking &&
+              (widget.hold?.canSeek != false ||
+                  (widget.player is CozyPlayer &&
+                      (widget.player as CozyPlayer).reopenAt != null));
           // media_kit's fullscreen Material is from flutter/material.dart.
           // This Slider needs the matching material_ui ancestor.
           return Material(

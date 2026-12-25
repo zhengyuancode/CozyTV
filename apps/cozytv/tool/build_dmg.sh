@@ -15,7 +15,7 @@ if [[ "$identifier" != app.cozytv.cozytv || "$version+$number" != "$expected" ]]
   exit 1
 fi
 codesign --verify --deep --strict --verbose=2 "$app"
-out="$PWD/build/macos/dmg"
+out="$cozy_dmg_dir"
 mkdir -p "$out"
 tmp=$(mktemp -d "$out/.package.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
@@ -25,5 +25,5 @@ ln -s /Applications "$tmp/image/Applications"
 hdiutil create -quiet -volname "CozyTV $version" -srcfolder "$tmp/image" \
   -format UDZO -fs HFS+ "$tmp/CozyTV.dmg"
 hdiutil verify -quiet "$tmp/CozyTV.dmg"
-mv -f "$tmp/CozyTV.dmg" "$out/CozyTV.dmg"
+cozy_publish_installer "$tmp" "$out" CozyTV.dmg
 printf '%s %s (%s)\n%s\n' "$identifier" "$version" "$number" "$out/CozyTV.dmg"

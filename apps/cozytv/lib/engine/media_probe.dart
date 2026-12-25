@@ -53,6 +53,7 @@ class CozyMediaProbe {
     for (var depth = 0; depth < 6; depth++) {
       if (!visited.add(uri.toString())) throw const FormatException('视频清单循环引用');
       List<int>? bytes;
+      var expandPlaylist = false;
       for (var redirect = 0; redirect <= 5; redirect++) {
         final stage = playlist ? '视频分片或子清单' : '播放地址';
         if (_closed) throw StateError('播放检测已取消');
@@ -70,7 +71,8 @@ class CozyMediaProbe {
         const playlistLimit = 512 * 1024;
         final readPlaylist = onPlaylist != null && !requireFileRange;
         request.headers['Range'] =
-            readPlaylist && uri.path.toLowerCase().endsWith('.m3u8')
+            readPlaylist &&
+                (expandPlaylist || uri.path.toLowerCase().endsWith('.m3u8'))
             ? 'bytes=0-${playlistLimit - 1}'
             : inspect && !playlist
             ? 'bytes=0-65535'
@@ -156,6 +158,25 @@ class CozyMediaProbe {
           }
           if (rangeLength != null && bytes.length != rangeLength) {
             throw const FormatException('原文件分段不完整');
+          }
+          // A child playlist can have an opaque URL. A 4 KiB partial
+          // response hides the end marker needed to verify seek offsets.
+          if (readPlaylist &&
+              !expandPlaylist &&
+              limit == playlistLimit &&
+              response.statusCode == 206 &&
+              redirect < 5 &&
+              bytes.length < playlistLimit) {
+            final total = int.tryParse(
+              response.headers['content-range']?.split('/').last ?? '',
+            );
+            if (total != null &&
+                total > bytes.length &&
+                total <= playlistLimit) {
+              expandPlaylist = true;
+              bytes = null;
+              continue;
+            }
           }
           break;
         } finally {
@@ -250,9 +271,14 @@ class CozyMediaProbe {
           bytes[1] == 0x45 &&
           bytes[2] == 0xdf &&
           bytes[3] == 0xa3;
+      final avi =
+          bytes.length >= 12 &&
+          ascii.decode(bytes.sublist(0, 4), allowInvalid: true) == 'RIFF' &&
+          ascii.decode(bytes.sublist(8, 12), allowInvalid: true) == 'AVI ';
       if (playlist ||
           ebml ||
-          {'ftyp', 'styp', 'moof'}.contains(box) ||
+          avi ||
+          {'ftyp', 'styp', 'moof', 'moov', 'mdat'}.contains(box) ||
           (requireFileRange
               ? hasCozyTransportPackets(bytes)
               : bytes.first == 0x47)) {

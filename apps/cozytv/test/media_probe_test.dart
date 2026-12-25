@@ -7,6 +7,34 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 
 void main() {
+  test('range probe recognizes AVI and QuickTime but rejects WAV', () async {
+    for (final header in [
+      'RIFF1234AVI ',
+      '1234moov',
+      '1234mdat',
+      'RIFF1234WAVE',
+    ]) {
+      final client = MockClient(
+        (_) async => http.Response(
+          header,
+          206,
+          headers: {'content-range': 'bytes 0-${header.length - 1}/99999'},
+        ),
+      );
+      addTearDown(client.close);
+      final probe = CozyMediaProbe(client: client);
+      final check = probe.check(
+        CozyPlayback(Uri.https('cdn.test', '/file')),
+        requireFileRange: true,
+      );
+      if (header.endsWith('WAVE')) {
+        await expectLater(check, throwsFormatException);
+      } else {
+        expect(await check, isEmpty);
+      }
+    }
+  });
+
   test(
     'probe follows highest bitrate or selected variant even when listed last',
     () async {

@@ -48,6 +48,24 @@ class CozyQuarkShare {
   final String _id;
   String? _token;
   final _sizes = <String, int>{};
+  final _durations = <String, Duration>{};
+  final _parents = <String, String>{};
+
+  static Duration? _duration(Map row) {
+    for (final data in [
+      row,
+      row['video_info'],
+      row['video_metadata'],
+    ].whereType<Map>()) {
+      final ms =
+          double.tryParse('${data['duration_ms']}') ??
+          (double.tryParse('${data['duration']}') ?? 0) * 1000;
+      if (ms > 0 && ms <= const Duration(days: 1).inMilliseconds) {
+        return Duration(milliseconds: ms.round());
+      }
+    }
+    return null;
+  }
 
   static const _webHeaders = {
     'User-Agent': CozyQuarkLogin.webUserAgent,
@@ -142,27 +160,29 @@ class CozyQuarkShare {
       final id = row['fid'];
       final name = row['file_name'];
       final token = row['share_fid_token'];
-      final folder = row['dir'] == true;
+      final isFolder = row['dir'] == true;
       if (id is! String ||
           id.isEmpty ||
           name is! String ||
           name.isEmpty ||
-          (!folder && (token is! String || token.isEmpty))) {
+          (!isFolder && (token is! String || token.isEmpty))) {
         continue;
       }
-      if (folder ||
+      if (isFolder ||
           row['obj_category'] == 'video' ||
           RegExp(
             r'\.(mp4|mkv|mov|avi|m4v|webm|ts)$',
             caseSensitive: false,
           ).hasMatch(name)) {
         final size = int.tryParse('${row['size']}');
+        if (!isFolder) _parents[id] = folder;
+        if (_duration(row) case final duration?) _durations[id] = duration;
         if (size != null && size > 0) _sizes[id] = size;
         files.add((
           id: id,
           name: name,
           token: token is String ? token : '',
-          folder: folder,
+          folder: isFolder,
         ));
       }
     }
@@ -216,35 +236,48 @@ class CozyQuarkShare {
       reason = '原文件连接失败，请检查网络';
     }
     if (transfers != null && canSave) {
+      var stage = '核对夸克账号';
       try {
         final drive = await accountDrive(_client, cookie);
+        stage = '准备临时转存';
         final saved = await transfers.resolve(
           drive: drive,
           share: _id,
           file: video.id,
           name: video.name,
-          save: (folder) =>
-              drive.save(folder, _id, token, video.id, video.token),
-          play: (id) async {
+          size: _sizes[video.id],
+          verifyCopy: true,
+          onFallback: (message) => reason = message,
+          save: (folder) {
+            stage = '转存当前文件';
+            return drive.save(
+              folder,
+              _id,
+              token,
+              video.id,
+              video.token,
+              parent: _parents[video.id] ?? '0',
+            );
+          },
+          play: (id) {
+            stage = '获取副本播放地址';
             final copy = (id: id, token: '', folder: false, name: video.name);
-            final results = await (
-              _original(
-                copy,
-                null,
-                cookie,
-                expectedSize: _sizes[video.id],
-              ).onError((Object _, StackTrace _) => null),
-              drive
-                  .streams(id)
-                  .then((data) => _streams(data, id))
-                  .onError((Object _, StackTrace _) => <String, Uri>{}),
-            ).wait;
-            return drivePlayback(results.$1?.url, results.$2, _webHeaders);
+            return _savedPlayback(drive, copy, video.id, cookie);
           },
         );
         if (saved != null) return saved;
+      } on QuarkLoginRequired {
+        _token = null;
+        rethrow;
+      } on QuarkDriveFailure catch (e) {
+        if (e.status == 401) throw const QuarkLoginRequired();
+        reason = e.toString();
+      } on QuarkShareError catch (e) {
+        reason = e.message;
+      } on TimeoutException {
+        reason = '$stage超时，请稍后重试';
       } catch (_) {
-        reason = '临时转存或获取网盘视频失败';
+        reason = '$stage失败';
       }
     }
     await transfers?.release();
@@ -254,6 +287,86 @@ class CozyQuarkShare {
     } finally {
       if (_token == token) _token = null;
     }
+  }
+
+  Future<CozyPlayback?> _savedPlayback(
+    QuarkDrive drive,
+    QuarkShareFile copy,
+    String sourceId,
+    String cookie,
+  ) async {
+    var missing = false;
+    var playAttempts = 0;
+    void checkSession() {
+      if (session?.call() != cookie) throw const QuarkLoginRequired();
+    }
+
+    // An indexed copy can lag the directory entry. Empty reads use the
+    // existing bounded backoff; a denied request is never replayed.
+    final result = await readDriveMedia(
+      sourceDuration: _durations[sourceId],
+      original: () async {
+        checkSession();
+        try {
+          return (await _original(
+            copy,
+            null,
+            cookie,
+            expectedSize: _sizes[sourceId],
+          ))?.url;
+        } on QuarkDriveFailure catch (e) {
+          if (e.status != 404 || e.code != 21001) rethrow;
+          missing = true;
+          return null;
+        }
+      },
+      streams: () async {
+        checkSession();
+        try {
+          return await _driveStreams(
+            drive,
+            copy.id,
+            _durations[sourceId],
+            lastAttempt: ++playAttempts == 3,
+          );
+        } on QuarkDriveFailure catch (e) {
+          if (e.status != 404 || e.code != 21001) rethrow;
+          missing = true;
+          return {};
+        }
+      },
+      headers: _webHeaders,
+    );
+    checkSession();
+    if (result == null && missing) {
+      throw const QuarkShareError('已核对转存文件，夸克视频服务尚未找到该副本（21001），请稍后重试或换线');
+    }
+    return result;
+  }
+
+  Future<Map<String, Uri>> _driveStreams(
+    QuarkDrive drive,
+    String id,
+    Duration? expected, {
+    required bool lastAttempt,
+  }) async {
+    Map<String, Uri> parse(Map data) {
+      if (data['accessable'] == false ||
+          data['accessible'] == false ||
+          (data['fid'] != null && data['fid'] != id)) {
+        throw const QuarkShareError('夸克未授权当前文件的转码');
+      }
+      return _streams(data, id, expected: expected);
+    }
+
+    try {
+      final choices = parse(await drive.streams(id));
+      if (choices.isNotEmpty) return choices;
+    } on QuarkDriveFailure catch (error) {
+      if (error.status != 404 && error.status != 405) rethrow;
+      if (error.code == 21001 && !lastAttempt) rethrow;
+    }
+    return parse(await drive.streams(id, project: true));
   }
 
   Future<CozyPlayback?> _original(
@@ -356,13 +469,25 @@ class CozyQuarkShare {
     if (status >= 500 && !alternate) return const [];
     if (status == 403) throw const QuarkShareError('夸克未授权获取原文件', canSave: true);
     if (status == 429) throw const QuarkShareError('原文件请求过于频繁，请稍后重试');
-    if (status != 200) throw QuarkShareError('原文件接口异常（HTTP $status）');
-    final result = jsonDecode(utf8.decode(bytes));
+    final dynamic result;
+    try {
+      result = jsonDecode(utf8.decode(bytes));
+    } on FormatException {
+      if (status == 200) rethrow;
+      throw QuarkShareError('原文件接口异常（HTTP $status）');
+    }
     if (result is! Map) throw const FormatException();
     final code = int.tryParse('${result['code']}');
     if (code == 23018) {
       throw const QuarkShareError('夸克限制当前会话获取此大小的原文件', canSave: true);
     }
+    if (status == 404 && code == 21001) {
+      if (shareToken == null) {
+        throw QuarkDriveFailure('file/download', status, code);
+      }
+      throw const QuarkShareError('分享原文件暂不可用（21001）', canSave: true);
+    }
+    if (status != 200) throw QuarkShareError('原文件接口异常（HTTP $status）');
     if (code != 0) {
       throw QuarkShareError(
         code == null ? '夸克未提供原文件' : '夸克未提供原文件（代码 $code）',
@@ -417,6 +542,7 @@ class CozyQuarkShare {
           uri,
           headers: _webHeaders,
           kind: CozyPlaybackKind.sharePreview,
+          sourceDuration: _durations[video.id],
           previewReason: reason,
         );
         final probe = CozyMediaProbe(client: _client);
@@ -446,6 +572,7 @@ class CozyQuarkShare {
           choices.values.first,
           headers: _webHeaders,
           kind: CozyPlaybackKind.sharePreview,
+          sourceDuration: _durations[video.id],
           previewReason: reason,
           renditions: choices,
         );
@@ -459,6 +586,7 @@ class CozyQuarkShare {
           candidate,
           headers: _webHeaders,
           kind: CozyPlaybackKind.sharePreview,
+          sourceDuration: _durations[video.id],
           previewReason: reason,
         );
         final probe = CozyMediaProbe(client: _client);
@@ -481,10 +609,12 @@ class CozyQuarkShare {
         (data['accessable'] == false || data['accessible'] == false)) {
       throw const QuarkShareError('夸克未授权此文件的分享预览，请切换线路');
     }
-    throw const QuarkShareError('夸克未返回可用的视频流，重试将刷新分享授权，也可切换线路');
+    throw QuarkShareError(
+      reason == null ? '夸克未返回可用的视频流，重试将刷新分享授权，也可切换线路' : '$reason，夸克也未提供可用的分享预览',
+    );
   }
 
-  Map<String, Uri> _streams(Map data, String id) {
+  Map<String, Uri> _streams(Map data, String id, {Duration? expected}) {
     if (data['accessable'] == false ||
         data['accessible'] == false ||
         (data['fid'] != null && data['fid'] != id)) {
@@ -503,6 +633,10 @@ class CozyQuarkShare {
       final entry = item['video_info'] is Map
           ? item['video_info'] as Map
           : item;
+      final duration = _duration(entry) ?? _duration(item) ?? _duration(data);
+      if (CozyPlayback.isExcerpt(duration, expected)) {
+        continue;
+      }
       if (item['accessable'] == false ||
           item['accessible'] == false ||
           entry['accessable'] == false ||

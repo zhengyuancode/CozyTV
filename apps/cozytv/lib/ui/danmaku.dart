@@ -11,8 +11,10 @@ import 'package:media_kit_video/media_kit_video.dart';
 import '../engine/danmaku.dart';
 import 'buffering_indicator.dart';
 import 'cozy_player.dart';
+import 'comment_overlay.dart';
 import 'seek_bar.dart';
 import 'playback_levels.dart';
+import 'tv_cast.dart';
 
 class CozyDanmaku extends ChangeNotifier {
   CozyDanmakuClient? _client;
@@ -24,11 +26,13 @@ class CozyDanmaku extends ChangeNotifier {
   qualities;
   Future<double?> Function()? sampleRate;
   String? message;
+  CozyPlayback? castMedia;
   bool _opening = false;
 
   void showOpening() {
     if (_disposed) return;
     _opening = true;
+    castMedia = null;
     message = null;
     notifyListeners();
   }
@@ -36,6 +40,7 @@ class CozyDanmaku extends ChangeNotifier {
   void showMessage(String? value) {
     if (_disposed) return;
     _opening = false;
+    if (value != null) castMedia = null;
     message = value;
     notifyListeners();
   }
@@ -165,8 +170,206 @@ class CozyDanmaku extends ChangeNotifier {
     if (!_disposed) await load(supplied: _supplied, inline: _inline);
   }
 
+  static const _styleKey = 'cozytv.commentStyle.v1';
+  var _style = defaultCommentStyle;
+  bool _changed = false;
+
+  CozyDanmaku() {
+    unawaited(_restoreStyle());
+  }
+
+  Future<void> _restoreStyle() async {
+    final prefs = await SharedPreferences.getInstance();
+    if (_disposed || _changed) return;
+    final values = prefs.getStringList(_styleKey);
+    if (values == null || values.length != 5) return;
+    double read(int index, double fallback, double min, double max) {
+      final v = double.tryParse(values[index]);
+      return v != null && v.isFinite ? v.clamp(min, max) : fallback;
+    }
+
+    enabled = values[0] != 'false';
+    _style = (
+      size: read(1, 18, 12, 36),
+      opacity: read(2, 1, .2, 1),
+      area: read(3, .5, .25, 1),
+      speed: read(4, 1, .5, 2),
+    );
+    notifyListeners();
+  }
+
+  Future<void> _saveStyle() async {
+    _changed = true;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setStringList(_styleKey, [
+      '$enabled',
+      '${_style.size}',
+      '${_style.opacity}',
+      '${_style.area}',
+      '${_style.speed}',
+    ]);
+  }
+
+  void _updateStyle({
+    double? size,
+    double? opacity,
+    double? area,
+    double? speed,
+  }) {
+    _changed = true;
+    _style = (
+      size: size ?? _style.size,
+      opacity: opacity ?? _style.opacity,
+      area: area ?? _style.area,
+      speed: speed ?? _style.speed,
+    );
+    notifyListeners();
+  }
+
+  Widget settingsButton() => Builder(
+    builder: (context) => TextButton.icon(
+      onPressed: () => _commentPanel(context),
+      icon: const Icon(Icons.tune, size: 18),
+      label: const Text('弹幕设置'),
+    ),
+  );
+
+  Widget _control(
+    String name,
+    String label,
+    double value,
+    double min,
+    double max,
+    int divisions,
+    ValueChanged<double> change,
+  ) => Column(
+    children: [
+      Row(
+        children: [
+          Expanded(child: Text(name)),
+          Text(label),
+        ],
+      ),
+      Slider(
+        value: value,
+        min: min,
+        max: max,
+        divisions: divisions,
+        label: label,
+        onChanged: change,
+        onChangeEnd: (_) => unawaited(_saveStyle()),
+      ),
+    ],
+  );
+
+  void _commentPanel(BuildContext context) {
+    showDialog<void>(
+      context: context,
+      builder: (dialog) => SafeArea(
+        child: Align(
+          alignment: Alignment.centerRight,
+          child: Container(
+            constraints: const BoxConstraints(maxWidth: 350),
+            padding: const EdgeInsets.all(12),
+            child: Material(
+              borderRadius: BorderRadius.circular(22),
+              color: const Color(0xf51a201e),
+              child: ListenableBuilder(
+                listenable: this,
+                builder: (_, _) => ListView(
+                  padding: const EdgeInsets.all(18),
+                  children: [
+                    Row(
+                      children: [
+                        const Expanded(
+                          child: Text(
+                            '弹幕设置',
+                            style: TextStyle(
+                              fontSize: 19,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ),
+                        IconButton(
+                          tooltip: '关闭弹幕设置',
+                          onPressed: () => Navigator.pop(dialog),
+                          icon: const Icon(Icons.close),
+                        ),
+                      ],
+                    ),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('显示弹幕'),
+                      subtitle: Text(
+                        loading
+                            ? '正在加载弹幕…'
+                            : comments.isEmpty
+                            ? status ?? '等待播放'
+                            : '${_track?.source ?? "片源"} · ${comments.length} 条',
+                      ),
+                      value: enabled,
+                      onChanged: (_) => _toggle(),
+                    ),
+                    const SizedBox(height: 8),
+                    _control(
+                      '字号',
+                      '${_style.size.round()}',
+                      _style.size,
+                      12,
+                      36,
+                      12,
+                      (v) => _updateStyle(size: v),
+                    ),
+                    _control(
+                      '不透明度',
+                      '${(_style.opacity * 100).round()}%',
+                      _style.opacity,
+                      .2,
+                      1,
+                      16,
+                      (v) => _updateStyle(opacity: v),
+                    ),
+                    _control(
+                      '滚动速度',
+                      '${_style.speed.toStringAsFixed(2)}×',
+                      _style.speed,
+                      .5,
+                      2,
+                      6,
+                      (v) => _updateStyle(speed: v),
+                    ),
+                    _control(
+                      '显示区域',
+                      '顶部 ${(_style.area * 100).round()}%',
+                      _style.area,
+                      .25,
+                      1,
+                      3,
+                      (v) => _updateStyle(area: v),
+                    ),
+                    TextButton(
+                      onPressed: () {
+                        _style = defaultCommentStyle;
+                        unawaited(_saveStyle());
+                        notifyListeners();
+                      },
+                      child: const Text('恢复默认样式'),
+                    ),
+                    const Divider(),
+                    onlineSwitch(),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   void _toggle() {
     enabled = !enabled;
+    unawaited(_saveStyle());
     if (enabled) {
       unawaited(_updateWindow(_player?.state.position ?? Duration.zero));
     }
@@ -284,7 +487,7 @@ class CozyDanmaku extends ChangeNotifier {
                       ),
                       const SizedBox(height: 14),
                       button(active: true, inSettings: true),
-                      onlineSwitch(),
+                      settingsButton(),
                       const SizedBox(height: 14),
                       const Text('清晰度'),
                       if (options.isEmpty)
@@ -341,11 +544,10 @@ class CozyDanmaku extends ChangeNotifier {
                       : StreamBuilder<Duration>(
                           stream: player.stream.position,
                           initialData: player.state.position,
-                          builder: (context, position) => CustomPaint(
-                            painter: _CommentPainter(
-                              comments,
-                              position.data!.inMilliseconds,
-                            ),
+                          builder: (context, position) => CozyCommentOverlay(
+                            comments: comments,
+                            position: position.data!.inMilliseconds,
+                            style: _style,
                           ),
                         ),
                 ),
@@ -408,43 +610,78 @@ class CozyDanmaku extends ChangeNotifier {
               sample: sampleRate ?? () => cozyCacheRate(player),
             ),
     );
-    final top = <Widget>[
-      Expanded(
-        child: ListenableBuilder(
-          listenable: this,
-          builder: (_, _) => Text(
-            [
-              _title,
-              if (_episode.isNotEmpty && _episode != _title) _episode,
-            ].join(' · '),
-            overflow: TextOverflow.ellipsis,
-            style: const TextStyle(
-              color: Colors.white,
-              fontSize: 15,
-              fontWeight: FontWeight.w600,
-              shadows: [Shadow(blurRadius: 6)],
-            ),
+    final heading = Expanded(
+      child: ListenableBuilder(
+        listenable: this,
+        builder: (_, _) => Text(
+          [
+            _title,
+            if (_episode.isNotEmpty && _episode != _title) _episode,
+          ].join(' · '),
+          overflow: TextOverflow.ellipsis,
+          style: const TextStyle(
+            color: Colors.white,
+            fontSize: 15,
+            fontWeight: FontWeight.w600,
+            shadows: [Shadow(blurRadius: 6)],
           ),
         ),
       ),
-      Material(
-        type: MaterialType.transparency,
-        child: Builder(
-          builder: (ctx) => Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (lines.isNotEmpty)
-                TextButton(
-                  onPressed: () => _panel(ctx, player, episodes: true),
-                  child: const Text(
-                    '选集',
-                    style: TextStyle(color: Colors.white),
+    );
+    final actions = Material(
+      type: MaterialType.transparency,
+      child: Builder(
+        builder: (ctx) => Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListenableBuilder(
+              listenable: this,
+              builder: (_, _) => TvCastButton(player: player, media: castMedia),
+            ),
+            ListenableBuilder(
+              listenable: this,
+              builder: (_, _) => IconButton(
+                tooltip: enabled ? '关闭弹幕' : '开启弹幕',
+                onPressed: _toggle,
+                icon: Text(
+                  '弹',
+                  style: TextStyle(
+                    color: enabled ? const Color(0xffcae99f) : Colors.white70,
+                    fontWeight: FontWeight.bold,
+                    fontSize: 18,
+                    decoration: enabled ? null : TextDecoration.lineThrough,
                   ),
                 ),
-              IconButton(
-                tooltip: '播放设置',
-                onPressed: () => _panel(ctx, player),
-                icon: const Icon(Icons.tune, color: Colors.white),
+              ),
+            ),
+            IconButton(
+              tooltip: '弹幕设置',
+              onPressed: () => _commentPanel(ctx),
+              icon: const Icon(Icons.subtitles_outlined, color: Colors.white),
+            ),
+            if (lines.isNotEmpty)
+              TextButton(
+                onPressed: () => _panel(ctx, player, episodes: true),
+                child: const Text('选集', style: TextStyle(color: Colors.white)),
+              ),
+            IconButton(
+              tooltip: '播放设置',
+              onPressed: () => _panel(ctx, player),
+              icon: const Icon(Icons.tune, color: Colors.white),
+            ),
+          ],
+        ),
+      ),
+    );
+    final top = <Widget>[
+      Expanded(
+        child: LayoutBuilder(
+          builder: (_, bounds) => Row(
+            children: [
+              heading,
+              ConstrainedBox(
+                constraints: BoxConstraints(maxWidth: bounds.maxWidth),
+                child: FittedBox(fit: BoxFit.scaleDown, child: actions),
               ),
             ],
           ),
@@ -638,58 +875,4 @@ class CozyDanmaku extends ChangeNotifier {
     _client?.close();
     super.dispose();
   }
-}
-
-class _CommentPainter extends CustomPainter {
-  const _CommentPainter(this.comments, this.position);
-  final List<CozyComment> comments;
-  final int position;
-  static const travel = 7000;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    var start = 0;
-    var end = comments.length;
-    while (start < end) {
-      final mid = (start + end) ~/ 2;
-      if (comments[mid].milliseconds < position - travel) {
-        start = mid + 1;
-      } else {
-        end = mid;
-      }
-    }
-    final lanes = (size.height * .45 ~/ 26).clamp(1, 10);
-    final occupied = <int>{};
-    for (var i = start; i < comments.length && occupied.length < lanes; i++) {
-      final comment = comments[i];
-      if (comment.milliseconds > position) break;
-      final lane = i % lanes;
-      if (!occupied.add(lane)) continue;
-      final text = TextPainter(
-        text: TextSpan(
-          text: comment.text,
-          style: const TextStyle(
-            color: Colors.white,
-            fontSize: 18,
-            shadows: [Shadow(color: Colors.black, blurRadius: 4)],
-          ),
-        ),
-        textDirection: TextDirection.ltr,
-        maxLines: 1,
-      )..layout(maxWidth: size.width * .8);
-      final progress = (position - comment.milliseconds) / travel;
-      text.paint(
-        canvas,
-        Offset(
-          size.width - (size.width + text.width) * progress,
-          12 + lane * 26,
-        ),
-      );
-      text.dispose();
-    }
-  }
-
-  @override
-  bool shouldRepaint(_CommentPainter oldDelegate) =>
-      oldDelegate.comments != comments || oldDelegate.position != position;
 }

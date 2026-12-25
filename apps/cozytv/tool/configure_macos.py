@@ -1,4 +1,4 @@
-"""Configure CozyTV branding and outbound access; preserve Flutter debug settings."""
+"""Configure CozyTV branding and network access; preserve Flutter debug settings."""
 from pathlib import Path
 import plistlib
 
@@ -9,6 +9,8 @@ for name in ('DebugProfile.entitlements', 'Release.entitlements'):
     with path.open('rb') as stream:
         value = plistlib.load(stream)
     value['com.apple.security.network.client'] = True
+    # DLNA discovery needs UDP responses from local media renderers.
+    value['com.apple.security.network.server'] = True
     with path.open('wb') as stream:
         plistlib.dump(value, stream)
 
@@ -18,6 +20,7 @@ if info.exists():
     with info.open('rb') as stream:
         value = plistlib.load(stream)
     value['CFBundleDisplayName'] = 'CozyTV'
+    value['NSLocalNetworkUsageDescription'] = '在同一 Wi-Fi 下查找电视并控制你选择的投屏设备。'
     value['NSAppTransportSecurity'] = {'NSAllowsArbitraryLoads': True}
     with info.open('wb') as stream:
         plistlib.dump(value, stream)

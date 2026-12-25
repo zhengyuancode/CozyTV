@@ -1,4 +1,5 @@
 import AVFAudio
+import AVKit
 import Flutter
 import MediaPlayer
 import UIKit
@@ -36,6 +37,26 @@ private final class VolumeControlFactory: NSObject, FlutterPlatformViewFactory {
 
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
+    let cast = FlutterMethodChannel(name: "cozytv/airplay",
+      binaryMessenger: engineBridge.applicationRegistrar.messenger())
+    cast.setMethodCallHandler { call, result in
+      guard call.method == "present", let args = call.arguments as? [String: Any],
+            let raw = args["url"] as? String, let url = URL(string: raw),
+            ["http", "https"].contains(url.scheme ?? ""), url.user == nil,
+            let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
+                .first(where: { $0.activationState == .foregroundActive }),
+            var presenter = scene.keyWindow?.rootViewController else {
+        result(FlutterError(code: "unavailable", message: "投屏不可用", details: nil))
+        return
+      }
+      while let next = presenter.presentedViewController { presenter = next }
+      let screen = AirPlayScreen()
+      screen.modalPresentationStyle = .fullScreen
+      screen.result = result
+      screen.start = (args["position"] as? NSNumber)?.int64Value ?? 0
+      screen.video.player = AVPlayer(url: url)
+      presenter.present(screen, animated: true)
+    }
     engineBridge.pluginRegistry.registrar(forPlugin: "CozyVolumeControl")?.register(
       VolumeControlFactory(), withId: "cozytv/volume_control")
     let channel = FlutterMethodChannel(
@@ -97,5 +118,75 @@ private final class VolumeControlFactory: NSObject, FlutterPlatformViewFactory {
       return
     }
     result(nil)
+  }
+}
+
+// media_kit renders an mpv texture. AirPlay video needs an AVPlayer asset,
+// not just a change of the system audio route.
+private final class AirPlayScreen: UIViewController {
+  let video = AVPlayerViewController()
+  var result: FlutterResult?
+  var start: Int64 = 0
+
+  override func viewDidLoad() {
+    super.viewDidLoad()
+    view.backgroundColor = .black
+    video.allowsPictureInPicturePlayback = false
+    video.player?.allowsExternalPlayback = true
+    let done = UIButton(type: .system)
+    done.setTitle("返回本机", for: .normal)
+    done.addTarget(self, action: #selector(finish), for: .touchUpInside)
+    let title = UILabel()
+    title.text = "AirPlay · 选择电视"
+    title.textColor = .white
+    title.font = .systemFont(ofSize: 15)
+    let picker = AVRoutePickerView()
+    picker.prioritizesVideoDevices = true
+    picker.tintColor = .white
+    picker.activeTintColor = .systemGreen
+    addChild(video)
+    for subview: UIView in [done, title, picker, video.view!] {
+      subview.translatesAutoresizingMaskIntoConstraints = false
+      view.addSubview(subview)
+    }
+    video.didMove(toParent: self)
+    let guide = view.safeAreaLayoutGuide
+    NSLayoutConstraint.activate([
+      done.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: 14),
+      done.topAnchor.constraint(equalTo: guide.topAnchor),
+      done.heightAnchor.constraint(equalToConstant: 48),
+      picker.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -12),
+      picker.centerYAnchor.constraint(equalTo: done.centerYAnchor),
+      picker.widthAnchor.constraint(equalToConstant: 48),
+      picker.heightAnchor.constraint(equalToConstant: 48),
+      title.centerYAnchor.constraint(equalTo: done.centerYAnchor),
+      title.centerXAnchor.constraint(equalTo: guide.centerXAnchor),
+      video.view.topAnchor.constraint(equalTo: done.bottomAnchor),
+      video.view.bottomAnchor.constraint(equalTo: guide.bottomAnchor),
+      video.view.leadingAnchor.constraint(equalTo: guide.leadingAnchor),
+      video.view.trailingAnchor.constraint(equalTo: guide.trailingAnchor),
+    ])
+    if let player = video.player {
+      if start > 0 { player.seek(to: CMTime(value: start, timescale: 1000)) }
+      player.play()
+    }
+  }
+
+  @objc private func finish() {
+    guard let result else { return }
+    self.result = nil
+    let player = video.player
+    let seconds = player?.currentTime().seconds ?? .nan
+    let failed = player?.currentItem?.status == .failed
+    player?.pause()
+    video.player = nil
+    player?.replaceCurrentItem(with: nil)
+    dismiss(animated: true) {
+      if failed {
+        result(FlutterError(code: "media", message: "此线路不支持 AirPlay", details: nil))
+      } else {
+        result(seconds.isFinite ? Int64(seconds * 1000) : self.start)
+      }
+    }
   }
 }

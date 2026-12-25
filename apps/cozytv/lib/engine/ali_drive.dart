@@ -45,6 +45,7 @@ class _AliDrive implements TemporaryDrive {
           id: driveId(item['file_id']),
           name: item['name'] as String,
           folder: item['type'] == 'folder',
+          size: int.tryParse('${item['size']}'),
         ));
       }
       marker = result['next_marker'] as String? ?? '';
@@ -116,24 +117,22 @@ class _AliDrive implements TemporaryDrive {
       'file_id': id,
       'expire_sec': 14400,
     });
-    final uri = _aliMedia(data['url'] ?? data['download_url']);
+    final uri = _aliMedia(data['url']) ?? _aliMedia(data['download_url']);
     if (uri == null) return null;
     await _api._probeFile(uri);
     return uri;
   }
 
-  Future<CozyPlayback?> play(String id) async {
-    final results = await (
-      _original(id).onError((Object _, StackTrace _) => null),
-      _request('/v2/file/get_video_preview_play_info', {
-        'drive_id': account,
-        'file_id': id,
-        'category': 'live_transcoding',
-        'url_expire_sec': 14400,
-      }).then(_aliStreams).onError((Object _, StackTrace _) => <String, Uri>{}),
-    ).wait;
-    return drivePlayback(results.$1, results.$2, _aliHeaders);
-  }
+  Future<CozyPlayback?> play(String id) => readDriveMedia(
+    original: () => _original(id),
+    streams: () => _request('/v2/file/get_video_preview_play_info', {
+      'drive_id': account,
+      'file_id': id,
+      'category': 'live_transcoding',
+      'url_expire_sec': 14400,
+    }).then(_aliStreams),
+    headers: _aliHeaders,
+  );
 }
 
 const _aliHeaders = {'Referer': 'https://www.alipan.com/'};

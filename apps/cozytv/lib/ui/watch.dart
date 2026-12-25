@@ -12,10 +12,32 @@ import 'cozy_player.dart';
 import '../engine/danmaku.dart';
 import 'buffering_indicator.dart';
 import 'danmaku.dart';
+import 'seek_bar.dart';
 
 String qualityLabel(CozyHlsQuality quality) {
   final rate = '${(quality.bitrate / 1000000).toStringAsFixed(1)} Mbps';
   return quality.height > 0 ? '${quality.height}p · $rate' : rate;
+}
+
+/// The idle player must not compete with the episode list for vertical drags.
+class CozyVideoSurface extends StatelessWidget {
+  const CozyVideoSurface({
+    super.key,
+    required this.hasEpisode,
+    required this.child,
+  });
+  final bool hasEpisode;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => hasEpisode
+      ? child
+      : const ColoredBox(
+          color: Colors.black,
+          child: Center(
+            child: Text('选择下方剧集开始播放', style: TextStyle(color: Colors.white70)),
+          ),
+        );
 }
 
 class CozyWatch extends StatefulWidget {
@@ -130,6 +152,18 @@ class _CozyWatchState extends State<CozyWatch> {
   void initState() {
     super.initState();
     _player = CozyPlayer(
+      reopenAt: (target) {
+        if (!mounted || _opening || _currentEpisode == null) return;
+        unawaited(
+          _play(
+            _currentEpisode!,
+            retryAt: target,
+            switching: true,
+            bitrate: _bitrate,
+            rendition: _rendition,
+          ),
+        );
+      },
       onFailure: (error) {
         if (_opening) {
           final ready = _ready;
@@ -258,7 +292,12 @@ class _CozyWatchState extends State<CozyWatch> {
       _choices = const {};
       _rendition = null;
     }
-    if (previewOnly != null && previewOnly != _previewOnly) _rendition = null;
+    if (previewOnly != null &&
+        previewOnly != (_lastKind == CozyPlaybackKind.sharePreview)) {
+      // An automatic fallback may have selected a preview resolution with the
+      // same label as a drive transcode. Do not carry it into an original retry.
+      _rendition = null;
+    }
     _rendition = rendition ?? _rendition;
     _previewOnly = previewOnly ?? (episode == _currentEpisode && _previewOnly);
     final resolve = _previewOnly
@@ -316,15 +355,18 @@ class _CozyWatchState extends State<CozyWatch> {
       _lastKind = playback.kind;
       CozyPreparedPlayback prepared;
       try {
-        prepared = await _probe.prepare(
-          playback,
-          bitrate: bitrate,
-          onBytes: (n) => _bytesRead += n,
-          // Keep other options visible even if this rendition is unavailable.
-          onQualities: (options) {
-            if (mounted) setState(() => _qualities = options);
-          },
-        );
+        // The drive resolver has already checked the file signature and byte range.
+        prepared = playback.kind == CozyPlaybackKind.originalFile
+            ? CozyPreparedPlayback(playback)
+            : await _probe.prepare(
+                playback,
+                bitrate: bitrate,
+                onBytes: (n) => _bytesRead += n,
+                // Keep other options visible even if this rendition is unavailable.
+                onQualities: (options) {
+                  if (mounted) setState(() => _qualities = options);
+                },
+              );
       } on TimeoutException {
         // Discovery still requires a successful sample. During playback, let
         // the native player try the stream even if the small probe timed out.
@@ -376,6 +418,8 @@ class _CozyWatchState extends State<CozyWatch> {
       ], eagerError: true);
       if (!mounted) return;
       if (keepPaused) await _player.pause();
+      if (!mounted) return;
+      _danmaku.castMedia = prepared.media;
       if (!switching) {
         unawaited(
           _danmaku.load(
@@ -476,10 +520,13 @@ class _CozyWatchState extends State<CozyWatch> {
                     child: Stack(
                       fit: StackFit.expand,
                       children: [
-                        Video(
-                          controller: _controller,
-                          controls: (state) =>
-                              _danmaku.controls(state, _player),
+                        CozyVideoSurface(
+                          hasEpisode: _currentEpisode != null,
+                          child: Video(
+                            controller: _controller,
+                            controls: (state) =>
+                                _danmaku.controls(state, _player),
+                          ),
                         ),
                         if (_opening || _error != null)
                           ColoredBox(
@@ -514,14 +561,20 @@ class _CozyWatchState extends State<CozyWatch> {
                       const Text('高码率线路不可用，已自动切换'),
                     if (_error == null && !_opening)
                       _danmaku.button(active: true),
-                    if (_prepared?.media.kind == CozyPlaybackKind.sharePreview)
-                      Text(_prepared!.media.previewLabel)
+                    _danmaku.settingsButton(),
+                    if (_prepared?.media case final media?
+                        when media.kind == CozyPlaybackKind.sharePreview ||
+                            media.kind == CozyPlaybackKind.driveTranscode)
+                      StreamBuilder<Duration>(
+                        stream: _player.stream.duration,
+                        initialData: _player.state.duration,
+                        builder: (_, time) => Text(
+                          cloudVideoLabel(media, time.data ?? Duration.zero),
+                        ),
+                      )
                     else if (_prepared?.media.kind ==
                         CozyPlaybackKind.originalFile)
-                      const Text('网盘原文件')
-                    else if (_prepared?.media.kind ==
-                        CozyPlaybackKind.driveTranscode)
-                      const Text('网盘转码'),
+                      const Text('网盘原文件'),
                     if (widget.resolvePreview != null &&
                         !_opening &&
                         _lastKind != null)
@@ -623,11 +676,6 @@ class _CozyWatchState extends State<CozyWatch> {
                         widget.resolvePreview == null)
                       const Text('当前线路仅提供一个版本'),
                   ],
-                ),
-              if (_episode == null)
-                const Padding(
-                  padding: EdgeInsets.symmetric(vertical: 12),
-                  child: Text('选择下方剧集开始播放。'),
                 ),
               if (_error != null)
                 Card(

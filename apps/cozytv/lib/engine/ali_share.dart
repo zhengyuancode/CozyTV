@@ -357,6 +357,7 @@ class CozyAliShareClient {
     if (file.folder) throw StateError('请选择视频文件');
     if (transfers == null) return _direct(share, file);
     var canSave = true;
+    var reason = '分享未提供可分段读取的原文件';
     try {
       final media = await _direct(share, file);
       await _probeFile(media.url);
@@ -369,40 +370,62 @@ class CozyAliShareClient {
     } on _AliApiFailure catch (e) {
       if (e.isExpiredSession) throw const AliLoginRequired();
       canSave = e.status < 500 && e.status != 429;
+      reason = e.toString();
     } on TimeoutException {
       canSave = false;
+      reason = '原文件请求超时，请稍后重试';
     } on CozyMediaConnectionFailure {
       canSave = false;
+      reason = '原文件连接失败，请稍后重试';
     } on http.ClientException {
       canSave = false;
+      reason = '网盘暂时无法连接，请稍后重试';
     } on StateError {
       // The share did not supply a usable original.
     } on FormatException {
       // The URL was not a seekable video.
     }
     if (canSave) {
+      var stage = '核对阿里云盘账号';
       try {
         final drive = await _accountDrive();
+        stage = '准备临时转存';
         final saved = await transfers.resolve(
           drive: drive,
           share: share.id,
           file: file.id,
           name: file.name,
-          save: (folder) => drive.copy(folder, share, file),
-          play: drive.play,
+          onFallback: (message) => reason = message,
+          save: (folder) {
+            stage = '转存当前文件';
+            return drive.copy(folder, share, file);
+          },
+          play: (id) {
+            stage = '获取副本播放地址';
+            return drive.play(id);
+          },
         );
         if (saved != null) return saved;
       } on AliLoginRequired {
         rethrow;
+      } on _AliApiFailure catch (e) {
+        if (e.isExpiredSession) throw const AliLoginRequired();
+        reason = '$stage失败，$e';
+      } on TimeoutException {
+        reason = '$stage超时，请稍后重试';
       } catch (_) {
-        // A storage or copy error must not prevent a share preview.
+        reason = '$stage失败';
       }
     }
     await transfers.release();
-    return preview(share, file);
+    return preview(share, file, reason: reason);
   }
 
-  Future<CozyPlayback> preview(AliShare share, AliShareFile file) async {
+  Future<CozyPlayback> preview(
+    AliShare share,
+    AliShareFile file, {
+    String? reason,
+  }) async {
     final data = await _readShare(
       share,
       '/v2/file/get_share_link_video_preview_play_info',
@@ -415,11 +438,12 @@ class CozyAliShareClient {
       authorization: await _access(),
     );
     final choices = _aliStreams(data);
-    if (choices.isEmpty) throw StateError('阿里云盘未提供可用的原文件或分享预览');
+    if (choices.isEmpty) throw StateError('${reason ?? "原文件不可用"}，阿里云盘也未提供分享预览');
     return CozyPlayback(
       choices.values.first,
       headers: _aliHeaders,
       kind: CozyPlaybackKind.sharePreview,
+      previewReason: reason,
       renditions: choices,
     );
   }
@@ -434,7 +458,10 @@ class CozyAliShareClient {
       if (failure.code != 'AccessTokenInvalid') rethrow;
       data = await _download(share, file, await _access(rejected: token));
     }
-    final uri = Uri.tryParse('${data['download_url'] ?? ''}');
+    final address = data['download_url'];
+    final uri = address is String && address.isNotEmpty
+        ? Uri.tryParse(address)
+        : _aliMedia(data['url']);
     if (uri == null ||
         uri.scheme != 'https' ||
         uri.host.isEmpty ||

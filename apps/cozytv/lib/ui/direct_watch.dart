@@ -8,6 +8,7 @@ import '../engine/models.dart';
 import 'cozy_player.dart';
 import 'buffering_indicator.dart';
 import 'danmaku.dart';
+import 'seek_bar.dart';
 
 class CozyDirectWatch extends StatefulWidget {
   const CozyDirectWatch({
@@ -46,6 +47,14 @@ class _CozyDirectWatchState extends State<CozyDirectWatch> {
   void initState() {
     super.initState();
     _player = CozyPlayer(
+      reopenAt: (target) {
+        if (!mounted || _loading) return;
+        final rendition = _current.renditions.entries
+            .where((item) => item.value == _current.url)
+            .firstOrNull
+            ?.key;
+        unawaited(_open(start: target, rendition: rendition));
+      },
       onFailure: (error) {
         if (mounted && !_failed && !_retried && cozyNetworkReadFailure(error)) {
           _retried = true;
@@ -120,6 +129,7 @@ class _CozyDirectWatchState extends State<CozyDirectWatch> {
         const Duration(seconds: 90),
       );
       if (mounted && !_failed && attempt == _attempt) {
+        _danmaku.castMedia = playback;
         _danmaku.showMessage(null);
         setState(() => _loading = false);
         unawaited(
@@ -210,6 +220,7 @@ class _CozyDirectWatchState extends State<CozyDirectWatch> {
                     crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
                       _danmaku.button(active: true),
+                      _danmaku.settingsButton(),
                       if (widget.preview != null) _switchQuality(),
                       if (_current.renditions.length > 1)
                         PopupMenuButton<String>(
@@ -239,10 +250,12 @@ class _CozyDirectWatchState extends State<CozyDirectWatch> {
                           final width = frame.data?.w;
                           final origin = switch (_kind) {
                             CozyPlaybackKind.originalFile => '网盘原文件',
-                            CozyPlaybackKind.sharePreview =>
-                              _current.previewLabel,
+                            CozyPlaybackKind.sharePreview ||
+                            CozyPlaybackKind.driveTranscode => cloudVideoLabel(
+                              _current,
+                              _player.state.duration,
+                            ),
                             CozyPlaybackKind.stream => '网盘视频',
-                            CozyPlaybackKind.driveTranscode => '网盘转码',
                           };
                           return Text(
                             width != null &&

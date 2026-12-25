@@ -84,11 +84,56 @@ void main() {
     expect(calls, ['/master.m3u8', '/child.m3u8', '/main.ts']);
   });
 
+  test(
+    'a truncated opaque child playlist is expanded for ad boundaries',
+    () async {
+      final body = vod.replaceFirst('main.ts', 'main.ts\n#${'a' * 8000}');
+      var reads = 0;
+      final client = MockClient((request) async {
+        if (request.url.path == '/master') {
+          return http.Response(
+            '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000000\nchild',
+            200,
+          );
+        }
+        if (request.url.path == '/child') {
+          reads++;
+          final count = reads == 1 ? 4096 : body.length;
+          if (reads == 2) expect(request.headers['Range'], 'bytes=0-524287');
+          return http.Response(
+            body.substring(0, count),
+            206,
+            headers: {'content-range': 'bytes 0-${count - 1}/${body.length}'},
+          );
+        }
+        return http.Response.bytes([0x47, ...List.filled(187, 0)], 206);
+      });
+      addTearDown(client.close);
+      final preparer = CozyHlsPreparer(client: client, readBreaks: true);
+      addTearDown(preparer.close);
+      final prepared = await preparer.prepare(
+        CozyPlayback(Uri.https('cdn.test', '/master')),
+      );
+      expect(reads, 2);
+      expect(
+        prepared.breaks.at(sec(42), sec(100), reset: false)?.marked,
+        isTrue,
+      );
+    },
+  );
+
   late _Backend native;
   late CozyPlayer player;
-  Future<void> mount(WidgetTester tester) async {
+  Future<void> mount(
+    WidgetTester tester, {
+    void Function(Duration)? reopen,
+  }) async {
     native = _Backend();
-    player = CozyPlayer(platformPlayer: native, onFailure: fail);
+    player = CozyPlayer(
+      platformPlayer: native,
+      onFailure: fail,
+      reopenAt: reopen,
+    );
     addTearDown(player.dispose);
     await tester.pumpWidget(
       MaterialApp(
@@ -132,19 +177,20 @@ void main() {
   );
 
   testWidgets(
-    'manual forward starts from main video, intentional rewind does not trigger hold',
+    'manual resume uses the saved clock and intentional rewind does not trigger hold',
     (tester) async {
       await mount(tester);
       native.tick(62);
       await tester.pump();
       native.tick(1);
       await tester.pump();
-      await tester.tap(find.text('从这里 +15 秒'));
-      expect(native.seeks.single, sec(77));
-      native.tick(77);
-      native.tick(78);
+      expect(find.textContaining('+15'), findsNothing);
+      await tester.tap(find.text('回到 01:02'));
+      expect(native.seeks.single, sec(62));
+      native.tick(62);
+      native.tick(63);
       await tester.pump();
-      native.tick(79);
+      native.tick(64);
       await tester.pump();
       await player.seek(Duration.zero);
       native.tick(0);
@@ -177,6 +223,108 @@ void main() {
       expect(player.interruption.value, isNull);
     },
   );
+
+  testWidgets(
+    'continued ad time cannot satisfy a jump, reopens once at cue end',
+    (tester) async {
+      final reopened = <Duration>[];
+      await mount(tester, reopen: reopened.add);
+      await player.open(
+        Media('https://cdn.test/a'),
+        breaks: CozyBreaks.parse(vod),
+      );
+      native.tick(42);
+      await tester.pump();
+      await tester.tap(find.text('跳过广告'));
+      await tester.pump();
+      expect(find.text('正在跳转到正片…'), findsOneWidget);
+      native.tick(43);
+      native.tick(44);
+      await tester.pump();
+      expect(player.retryPosition, const Duration(milliseconds: 55500));
+      await tester.pump(sec(5));
+      await tester.pump(sec(5));
+      expect(reopened, [const Duration(milliseconds: 55500)]);
+    },
+  );
+
+  testWidgets(
+    'separate ad clock reopens the movie instead of seeking the insert',
+    (tester) async {
+      final reopened = <Duration>[];
+      await mount(tester, reopen: reopened.add);
+      native.tick(62);
+      await tester.pump();
+      native.tick(1, total: 15);
+      await tester.pump();
+      await tester.tap(find.text('继续正片 01:02'));
+      expect(native.seeks, isEmpty);
+      expect(reopened, [sec(62)]);
+    },
+  );
+
+  testWidgets('zero reset reopens movie even when duration stays the same', (
+    tester,
+  ) async {
+    final reopened = <Duration>[];
+    await mount(tester, reopen: reopened.add);
+    native.tick(62);
+    await tester.pump();
+    native.tick(0);
+    await tester.pump();
+    native.tick(7);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('+15'), findsNothing);
+    expect(tester.widget<Slider>(find.byType(Slider)).value, .62);
+    await tester.tap(find.text('继续正片 01:02'));
+    expect(reopened, [sec(62)]);
+    expect(native.seeks, isEmpty);
+  });
+
+  testWidgets('reset with cue reopens after the insert, not at ad time', (
+    tester,
+  ) async {
+    final reopened = <Duration>[];
+    await mount(tester, reopen: reopened.add);
+    await player.open(
+      Media('https://cdn.test/a'),
+      breaks: CozyBreaks.parse(vod),
+    );
+    native.tick(40);
+    await tester.pump();
+    native.tick(0);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('跳过广告'));
+    expect(reopened, [const Duration(milliseconds: 55500)]);
+    expect(native.seeks, isEmpty);
+  });
+
+  testWidgets('confirmed jump and changing title both cancel recovery', (
+    tester,
+  ) async {
+    final reopened = <Duration>[];
+    await mount(tester, reopen: reopened.add);
+    for (final confirm in [true, false]) {
+      await player.open(
+        Media('https://cdn.test/a'),
+        breaks: CozyBreaks.parse(vod),
+      );
+      native.tick(42);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('跳过广告'));
+      if (confirm) {
+        native.tick(56);
+        native.tick(57);
+      } else {
+        await player.open(Media('https://cdn.test/b'));
+      }
+      await tester.pump();
+      expect(player.jumping.value, isFalse);
+      expect(player.interruption.value, isNull);
+      await tester.pump(sec(5));
+      expect(reopened, isEmpty);
+    }
+  });
 
   testWidgets(
     'marked interval is selectable without reset and uses exact end',

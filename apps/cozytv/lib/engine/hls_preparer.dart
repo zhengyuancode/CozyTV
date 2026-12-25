@@ -175,6 +175,7 @@ class CozyHlsPreparer {
               inlineDanmaku: media.inlineDanmaku,
               kind: media.kind,
               previewReason: media.previewReason,
+              sourceDuration: media.sourceDuration,
             ),
             directory: directory,
             qualities: available,

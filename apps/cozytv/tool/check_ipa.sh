@@ -13,7 +13,8 @@ if [[ "${GITHUB_REF_TYPE:-}" == tag && "${GITHUB_REF_NAME:-}" != "v${version%+*}
 fi
 if [[ "${1:-}" == --version-only ]]; then exit 0; fi
 
-ipa="${COZY_IPA_DIR:-build/ios/ipa}/CozyTV.ipa"
+source tool/apple_env.sh
+ipa="$cozy_ipa_dir/CozyTV.ipa"
 unzip -tq "$ipa"
 plist=$(mktemp)
 trap 'rm -f "$plist"' EXIT
