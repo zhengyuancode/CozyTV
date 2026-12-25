@@ -37,6 +37,7 @@ class CozyDanmaku extends ChangeNotifier {
 
   final brightness = ValueNotifier<double>(1);
   final _barVisible = ValueNotifier(false);
+  final _controlsVisible = _ControlsFlag();
   void _visibility(bool value) {
     if (!_disposed) _barVisible.value = value;
   }
@@ -866,6 +867,7 @@ class CozyDanmaku extends ChangeNotifier {
             ),
     );
     final top = <Widget>[
+      _ControlsPresence(visible: _controlsVisible),
       Expanded(
         child: ListenableBuilder(
           listenable: this,
@@ -977,7 +979,12 @@ class CozyDanmaku extends ChangeNotifier {
                 topButtonBar: top,
                 bottomButtonBar: buttons,
               ),
-          child: MaterialDesktopVideoControls(state),
+          child: _TapPlayPause(
+            player: player,
+            controlsVisible: _controlsVisible,
+            centerButtons: false,
+            child: MaterialDesktopVideoControls(state),
+          ),
         );
       case TargetPlatform.android:
       case TargetPlatform.iOS:
@@ -1026,10 +1033,18 @@ class CozyDanmaku extends ChangeNotifier {
             bufferingIndicatorBuilder: indicator,
             bottomButtonBar: buttons,
           ),
-          child: MaterialVideoControls(state),
+          child: _TapPlayPause(
+            player: player,
+            controlsVisible: _controlsVisible,
+            child: MaterialVideoControls(state),
+          ),
         );
       default:
-        return AdaptiveVideoControls(state);
+        return _TapPlayPause(
+          player: player,
+          controlsVisible: _controlsVisible,
+          child: AdaptiveVideoControls(state),
+        );
     }
   }
 
@@ -1120,4 +1135,143 @@ class CozyDanmaku extends ChangeNotifier {
     _client.close();
     super.dispose();
   }
+}
+
+class _ControlsFlag {
+  bool value = false;
+}
+
+// media_kit mounts the button bars only while controls are visible. This
+// observer lets the tap handler tell a background tap from a button tap.
+class _ControlsPresence extends StatefulWidget {
+  const _ControlsPresence({required this.visible});
+  final _ControlsFlag visible;
+  @override
+  State<_ControlsPresence> createState() => _ControlsPresenceState();
+}
+
+class _ControlsPresenceState extends State<_ControlsPresence> {
+  @override
+  void initState() {
+    super.initState();
+    widget.visible.value = true;
+  }
+
+  @override
+  void dispose() {
+    widget.visible.value = false;
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => const SizedBox.shrink();
+}
+
+// MaterialVideoControls on mobile only toggles controls visibility on tap.
+// Listen without entering the gesture arena so buttons, double-tap seek and
+// drag gestures keep working, and toggle playback for background taps.
+class _TapPlayPause extends StatefulWidget {
+  const _TapPlayPause({
+    required this.player,
+    required this.controlsVisible,
+    required this.child,
+    this.centerButtons = true,
+  });
+  final Player player;
+  final _ControlsFlag controlsVisible;
+  final Widget child;
+  final bool centerButtons;
+  @override
+  State<_TapPlayPause> createState() => _TapPlayPauseState();
+}
+
+class _TapPlayPauseState extends State<_TapPlayPause> {
+  int? _pointer;
+  Offset? _down;
+  DateTime? _downAt;
+  bool _controlsAtDown = false;
+  Timer? _pending;
+  DateTime? _lastTap;
+
+  bool _onControls(Offset position) {
+    final box = context.findRenderObject() as RenderBox?;
+    if (box == null) return true;
+    if (!_controlsAtDown) return false;
+    final size = box.size;
+    if (position.dy < 60 || position.dy > size.height - 104) return true;
+    if (widget.centerButtons) {
+      final dx = (position.dx - size.width / 2).abs();
+      final dy = (position.dy - size.height / 2).abs();
+      if (dx < 170 && dy < 56) return true;
+    }
+    return false;
+  }
+
+  void _onDown(PointerDownEvent event) {
+    if (_pointer != null) return;
+    _pending?.cancel();
+    _pending = null;
+    _pointer = event.pointer;
+    _down = event.localPosition;
+    _downAt = DateTime.now();
+    _controlsAtDown = widget.controlsVisible.value;
+  }
+
+  void _up(PointerUpEvent event) {
+    if (_pointer != event.pointer) return;
+    final down = _down;
+    final at = _downAt;
+    _pointer = null;
+    _down = null;
+    _downAt = null;
+    if (down == null || at == null) return;
+    final now = DateTime.now();
+    if ((event.localPosition - down).distance > 18 ||
+        now.difference(at) > const Duration(milliseconds: 350)) {
+      return;
+    }
+    if (_onControls(event.localPosition)) return;
+    final last = _lastTap;
+    _lastTap = now;
+    if (last != null &&
+        now.difference(last) < const Duration(milliseconds: 300)) {
+      _pending?.cancel();
+      _pending = null;
+      return;
+    }
+    _pending?.cancel();
+    _pending = Timer(const Duration(milliseconds: 320), () {
+      _pending = null;
+      if (!mounted) return;
+      final player = widget.player;
+      if (player.state.duration <= Duration.zero || player.state.completed) {
+        return;
+      }
+      player.playOrPause();
+    });
+  }
+
+  void _cancel(PointerCancelEvent event) {
+    if (_pointer != event.pointer) return;
+    _pointer = null;
+    _down = null;
+    _downAt = null;
+    _pending?.cancel();
+    _pending = null;
+  }
+
+  @override
+  void dispose() {
+    _pending?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Listener(
+    behavior: HitTestBehavior.translucent,
+    onPointerDown: _onDown,
+    onPointerUp: _up,
+    onPointerCancel: _cancel,
+    child: widget.child,
+  );
 }
