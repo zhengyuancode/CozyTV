@@ -3,14 +3,18 @@ import 'dart:io';
 import 'dart:ui' show AppExitResponse;
 
 import 'package:app_links/app_links.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
+import 'engine/app_update.dart';
 import 'engine/drpy_runtime.dart';
 import 'engine/models.dart';
 import 'ui/cozy_player.dart';
 import 'ui/home.dart';
 import 'ui/quark_account.dart';
+import 'ui/update_dialog.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -130,10 +134,86 @@ bool get _openQuarkAccount =>
     Platform.isMacOS &&
     Platform.environment['COZYTV_OPEN_QUARK_ACCOUNT'] == '1';
 
-class CozyTVApp extends StatelessWidget {
-  const CozyTVApp({super.key});
+class CozyTVApp extends StatefulWidget {
+  const CozyTVApp({super.key, this.updateChecker});
+  final CozyUpdateChecker? updateChecker;
+  @override
+  State<CozyTVApp> createState() => _CozyTVAppState();
+}
+
+class _CozyTVAppState extends State<CozyTVApp> {
+  static const _ignoredUpdateKey = 'cozytv.updateIgnored';
+  final _navigatorKey = GlobalKey<NavigatorState>();
+
+  @override
+  void initState() {
+    super.initState();
+    if (!_openQuarkAccount) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        unawaited(_checkUpdate());
+      });
+    }
+  }
+
+  BuildContext? get _dialogContext =>
+      _navigatorKey.currentState?.overlay?.context ??
+      _navigatorKey.currentContext;
+
+  Future<void> _checkUpdate() async {
+    final checker = widget.updateChecker ?? CozyUpdateChecker();
+    CozyUpdate? update;
+    try {
+      update = await checker.check().timeout(const Duration(seconds: 15));
+    } catch (_) {
+      // Offline or GitHub unavailable; never interrupt startup.
+      return;
+    } finally {
+      if (widget.updateChecker == null) checker.close();
+    }
+    if (!mounted || update == null) return;
+    final release = update.release;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final identity = '${release.tag}#${release.build ?? ''}';
+      if (prefs.getString(_ignoredUpdateKey) == identity) return;
+      if (!mounted) return;
+      final dialogContext = _dialogContext;
+      if (dialogContext == null || !dialogContext.mounted) return;
+      final action = await showCozyUpdateDialog(dialogContext, update);
+      if (!mounted || action == null) return;
+      if (action == CozyUpdateAction.ignore) {
+        await prefs.setString(_ignoredUpdateKey, identity);
+        return;
+      }
+      if (action == CozyUpdateAction.open) {
+        final opened = await openCozyReleasePage(release.page);
+        if (opened || !mounted) return;
+        await Clipboard.setData(ClipboardData(text: release.page.toString()));
+        if (!mounted) return;
+        final context = _dialogContext;
+        if (context == null || !context.mounted) return;
+        await showDialog<void>(
+          context: context,
+          builder: (context) => AlertDialog(
+            title: const Text('发布页链接'),
+            content: SelectableText(release.page.toString()),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context),
+                child: const Text('关闭'),
+              ),
+            ],
+          ),
+        );
+      }
+    } catch (_) {
+      // Update prompts must never disrupt normal startup.
+    }
+  }
+
   @override
   Widget build(BuildContext context) => MaterialApp(
+    navigatorKey: _navigatorKey,
     title: 'CozyTV',
     debugShowCheckedModeBanner: false,
     theme: ThemeData(
