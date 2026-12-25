@@ -27,20 +27,17 @@ CozyTV 用于个人观影和播放器技术研究。本仓库提供播放器源�
 
 ## 本地开发
 
-使用 Flutter 3.50.2 和 Python 3。在仓库根目录执行以下命令。
+从 GitHub 克隆后，使用 Flutter 3.50.2 和 CMake 初始化、检查并运行。
 
 ```sh
-cd apps/cozytv
+git clone https://github.com/zhengyuancode/CozyTV.git
+cd CozyTV/apps/cozytv
 bash tool/bootstrap.sh
-flutter analyze
-flutter test
+flutter analyze --no-pub
+flutter test --no-pub
 ```
 
-| 平台 | 启动方式 |
-| --- | --- |
-| macOS | 安装 Xcode 和 CocoaPods，执行 `flutter run -d macos` |
-| iPhone / iPad | 在 Mac 上打开 `ios/Runner.xcworkspace`，按照 [iOS 签名与安装说明](apps/cozytv/README.md#安装到自己的-iphone) 选择设备并运行 |
-| Windows | 在 Windows 上安装 Visual Studio 的 C++ 桌面开发工具，使用 Git Bash 初始化后执行 `flutter run -d windows` |
+平台工具链、首次运行、Mac DMG、iOS IPA 和 Windows ZIP 的操作步骤见[开发与打包手册](BUILDING.md)。
 
 ## 项目文档
 

@@ -14,7 +14,7 @@ CozyTV 是独立研发的播放器，使用 Flutter 构建界面，Dart 处理�
 - 保留网易公版影像快速协议适配，并加入通用 drpy2 本地宿主。Java/Dex、Python、网页嗅探和媒体代理尚未接入。
 - JS 规则可返回媒体地址及播放请求头；按源隔离 Cookie 和会话存储，支持 GBK 网页。无扩展名的 HTTP 媒体地址也交给抽样/播放器判断。
 - 支持从 GitHub 公开配置发现候选，去重、检测后只导入通过项；默认检查 5 个内置仓库，另可添加最多 10 个 GitHub 文件地址。
-- 收藏、历史、续播、分类筛选和 TV 遥控器专项适配尚未实现。
+- 观看历史支持续播并恢复剧集、线路和弹幕状态。电视遥控器专项适配仍待验证。
 - 架构已明确为无自建服务端，配置与用户数据存储在本地；不计划家庭服务端或云端同步。
 
 ## 双人一起看
@@ -42,23 +42,11 @@ Apple 构建使用 `tool/irohdart_ffi.podspec`，原生组件的版本和 SHA-25
 
 ## 开发启动
 
-准备 Flutter 3.50.2（本次验证版本）、Python 3 和 CMake；macOS 原生构建需要完成首次初始化的完整 Xcode 和 CocoaPods。当前播放器插件通过 CocoaPods 集成，项目暂时关闭 Flutter 的 Swift Package Manager 集成。Windows 构建需 Windows 和 Visual Studio 的 C++ 桌面开发工具链。用 `flutter doctor -v` 核对环境。
-
-```sh
-cd apps/cozytv
-bash tool/bootstrap.sh
-flutter analyze
-flutter test
-flutter run -d macos
-```
-
-Windows 开发环境可通过 Git Bash 执行 bootstrap，随后运行 `flutter run -d windows`。脚本在原生目录缺失时调用 Flutter 标准模板生成 macOS / Windows runner，保留已有业务源码，并开启 macOS 沙箱的出站网络权限。由于用户源可能使用 HTTP，macOS 配置允许 HTTP 内容请求；HTTPS 仍执行证书校验。Android 工程尚未生成。iPhone 安装步骤见下文。
-
-可以输入自己的 JSON 采集 API，或配置 URL。配置加载成功不代表所有站点都受支持；接口返回地址也不代表解码播放已验证。
+从 GitHub 克隆后的工具链安装、依赖初始化、测试和安装包制作步骤见[开发与打包手册](../../BUILDING.md)。
 
 ## 安装到自己的 iPhone
 
-使用这台 Mac 和 Xcode 就能安装到本人的 iPhone，最低支持 iOS 15。免费 Apple 账号可使用 Personal Team，开发描述文件有效期为 7 天。到期后用相同账号、应用标识符和设备重新运行即可。建议保留手机上的旧应用，直接覆盖安装。[Apple 个人设备开发说明](https://developer.apple.com/help/account/basics/about-your-developer-account)
+使用装有 Xcode 的 Mac 就能安装到本人的 iPhone，最低支持 iOS 15。免费 Apple 账号可使用 Personal Team，开发描述文件有效期为 7 天。到期后用相同账号、应用标识符和设备重新运行即可。建议保留手机上的旧应用，直接覆盖安装。[Apple 个人设备开发说明](https://developer.apple.com/help/account/basics/about-your-developer-account)
 
 ### 首次安装
 
@@ -91,10 +79,6 @@ CozyTV 在设备上直接访问内容接口，并使用内置的 QuickJS-NG 运�
 ## 验证标准
 
 自动化检查覆盖静态分析和引擎测试。真正发布前仍需在 macOS / Windows 真机验证：源导入、中文搜索、详情、出画、有声、暂停、拖动、选集、退出释放资源和错误提示。云端构建成功不能代替硬件解码与真实播放验证。
-
-2026-12-08 本地结果：Flutter 3.50.2 静态分析无问题，6 项引擎测试和 1 项首屏测试通过。macOS / Windows runner 已生成，依赖已锁定。这次早期检查时尚无完整 Xcode，结果仅覆盖静态分析和自动化测试。GitHub Actions 配置已写入，尚未推送执行。
-
-首次验证使用的临时 SDK 已被清理；本次功能开发已将 Flutter 3.50.2 恢复到项目内 `.tools/flutter`（根目录，已忽略），供后续继续使用。SDK 不加入代码仓库。日常开发可将该 SDK 的 `bin` 加入 PATH，或使用自己安装的同版本 SDK。
 
 ## 源可用性检测与自动清理
 
