@@ -17,6 +17,7 @@ import '../engine/global_search.dart';
 import '../engine/title_match.dart';
 import '../engine/models.dart';
 import '../engine/source_discovery.dart';
+import '../engine/uninstall.dart';
 import 'source_manager.dart';
 import '../engine/watch_history.dart';
 import 'watch_history_page.dart';
@@ -260,6 +261,42 @@ class _CozyHomeState extends State<CozyHome> {
     } finally {
       _managing = false;
     }
+  }
+
+  Future<void> _uninstall() async {
+    final blocked = cozyUninstallBlockedReason();
+    if (blocked != null) {
+      _message(blocked);
+      return;
+    }
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('卸载 CozyTV'),
+        content: const Text(
+          '将删除 CozyTV 程序目录，以及保存在本机的设置、观看历史、搜索历史和网盘账号令牌，'
+          '并移除指向 CozyTV 的桌面快捷方式。此操作无法撤销。',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('取消'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('卸载'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    final started = await launchCozyUninstaller();
+    if (!mounted) return;
+    if (!started) {
+      _message('无法启动卸载程序，请手动删除安装目录与 %APPDATA%\\app.cozytv');
+      return;
+    }
+    quitCozyApp();
   }
 
   Future<void> _submitSearch({bool suggestSimilar = true}) async {
@@ -1158,6 +1195,20 @@ class _CozyHomeState extends State<CozyHome> {
             icon: const Icon(Icons.settings_input_component),
             label: const Text('源管理'),
           ),
+          if (cozyUninstallAvailable)
+            PopupMenuButton<String>(
+              tooltip: '更多',
+              icon: const Icon(Icons.more_vert),
+              itemBuilder: (context) => const [
+                PopupMenuItem<String>(
+                  value: 'uninstall',
+                  child: Text('卸载 CozyTV…'),
+                ),
+              ],
+              onSelected: (value) {
+                if (value == 'uninstall') _uninstall();
+              },
+            ),
           const SizedBox(width: 12),
         ],
       ),

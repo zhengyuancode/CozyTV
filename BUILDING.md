@@ -72,7 +72,7 @@ Compress-Archive -Path "$release/*" -DestinationPath $zip -Force
 Get-FileHash -Algorithm SHA256 $zip
 ```
 
-解压到新目录后运行 `CozyTV.exe`，保留同目录的 DLL 和 `data` 子目录。[Flutter Windows 分发说明](https://docs.flutter.dev/deployment/windows)
+解压到新目录后运行 `CozyTV.exe`，保留同目录的 DLL 和 `data` 子目录。发行目录同时包含 `uninstall-cozytv.ps1`：应用内「更多 → 卸载 CozyTV」会把它复制到临时目录后启动，删除安装目录、`%APPDATA%\app.cozytv`（设置、历史与令牌）、指向安装目录的桌面快捷方式和 `%TEMP%\cozytv-*` 残留。[Flutter Windows 分发说明](https://docs.flutter.dev/deployment/windows)
 
 ## 提交与发布
 
