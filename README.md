@@ -29,7 +29,7 @@ CozyTV 是独立研发、基于 Flutter 构建的跨平台视频播放器。macO
 | **Windows x64** | [`CozyTV-Windows-x64.zip`](https://github.com/zhengyuancode/CozyTV/releases/latest) | 完整解压到新目录后运行 `CozyTV.exe`，保留依赖文件和卸载脚本。 | [Windows x64 安装指南](USER_GUIDE.md#windows-x64) |
 | **iPhone / iPad** | [`CozyTV.ipa`](https://github.com/zhengyuancode/CozyTV/releases/latest) | 未签名真机包，由 SideInstaller 使用 Apple ID 在本机签名安装。 | [iPhone / iPad 安装指南](USER_GUIDE.md#iphone--ipad) |
 
-> **iPhone / iPad 首次安装**需要配置 SideInstaller、配对文件和 WireGuard Loopback。已经配置好的用户可以直接按指南安装、覆盖更新或续签。
+> **iPhone / iPad 首次安装**需要配置 SideInstaller 和配对文件；只有纯远程配对文件（iOS 26.4–26.x）或 iOS 27 自配对才需要 WireGuard Loopback，iloader 导出的含 lockdown 记录的配对文件可直连、无需 VPN。已经配置好的用户可以直接按指南安装、覆盖更新或续签。
 
 Release 页面为每个安装包提供同名的 `.sha256` 校验文件。需要校验时，可在下载目录执行：
 
@@ -85,7 +85,7 @@ Get-FileHash -Algorithm SHA256 .\CozyTV-Windows-x64.zip
 <details>
 <summary><b>iPhone 安装 CozyTV 失败？</b></summary>
 
-请按[手机安装排障步骤](USER_GUIDE.md#iphone--ipad)核对 Wi‑Fi、Loopback、配对文件、Apple ID 登录和签名状态。iOS 26.4 以上需要远程配对文件；已有旧版时优先用原账号覆盖更新，不要先卸载。
+请按[手机安装排障步骤](USER_GUIDE.md#iphone--ipad)核对 Wi‑Fi、配对文件、Apple ID 登录和签名状态；只有纯远程配对文件或 iOS 27 自配对才需要 Loopback。iOS 26.4 以上需要远程配对记录；已有旧版时优先用原账号覆盖更新，不要先卸载。
 </details>
 
 <details>
