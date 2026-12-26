@@ -53,7 +53,7 @@ extension DanmakuStylePacket on DanmakuStyle {
       return null;
     }
     final platforms = data['platforms'] ?? 0;
-    if (platforms is! int || platforms < 0 || platforms > 31) return null;
+    if (platforms is! int || platforms < 0 || platforms > 4095) return null;
     for (final o in DanmakuOption.values) {
       final value = data[o.name];
       if (value is! int || value < o.min || value > o.max) return null;

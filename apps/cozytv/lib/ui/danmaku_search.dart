@@ -230,7 +230,7 @@ class _DanmakuSearchState extends State<DanmakuSearchDialog> {
               }),
             ),
             Text(switch (_platform) {
-              null => '片名发给哔哩哔哩、爱奇艺和优酷，集数仅在本机筛选。',
+              null => '片名发给哔哩哔哩、爱奇艺、优酷、巴哈姆特动画疯、搜狐视频、爱壹帆、弹弹play、韩剧TV、人人视频和 AcFun，腾讯视频、芒果TV 的作品由优酷检索。集数仅在本机筛选。',
               DanmakuPlatform.qq ||
               DanmakuPlatform.mango => '通过优酷搜索片名，从${_platform!.label}加载分集和弹幕。',
               _ => '用片名搜索${_platform!.label}，集数仅在本机筛选。',

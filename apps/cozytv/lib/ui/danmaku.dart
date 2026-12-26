@@ -306,7 +306,9 @@ class CozyDanmaku extends ChangeNotifier {
   Widget _multiSwitch() => SwitchListTile(
     contentPadding: EdgeInsets.zero,
     title: const Text('多平台自动匹配'),
-    subtitle: const Text('片名发给哔哩哔哩、爱奇艺和优酷，腾讯视频、芒果TV 的作品由优酷检索。只在本机核对集数。'),
+    subtitle: const Text(
+      '片名发给哔哩哔哩、爱奇艺、优酷、巴哈姆特动画疯、搜狐视频、爱壹帆、弹弹play、韩剧TV、人人视频和 AcFun，腾讯视频、芒果TV 的作品由优酷检索。只在本机核对集数。',
+    ),
     value: _multi,
     onChanged: (v) async {
       final prefs = await SharedPreferences.getInstance();
@@ -740,7 +742,7 @@ class CozyDanmaku extends ChangeNotifier {
                           contentPadding: EdgeInsets.zero,
                           title: const Text('联网匹配弹幕'),
                           subtitle: const Text(
-                            '片源缺少弹幕时搜索片名，在本机匹配集数。开启后默认搜索哔哩哔哩、爱奇艺和优酷。',
+                            '片源缺少弹幕时搜索片名，在本机匹配集数。开启后默认搜索哔哩哔哩、爱奇艺和优酷等平台。',
                           ),
                           value: _online,
                           onChanged: _setOnline,
@@ -1060,7 +1062,7 @@ class CozyDanmaku extends ChangeNotifier {
                         builder: (ctx) => AlertDialog(
                           title: const Text('开启联网弹幕？'),
                           content: const Text(
-                            '片源没有弹幕时，将片名发给哔哩哔哩、爱奇艺和优酷搜索。腾讯视频、芒果TV 的作品通过优酷检索。集数仅在本机匹配，可在播放设置中关闭。',
+                            '片源没有弹幕时，将片名发给哔哩哔哩、爱奇艺、优酷、巴哈姆特动画疯、搜狐视频、爱壹帆、弹弹play、韩剧TV、人人视频和 AcFun 搜索。腾讯视频、芒果TV 的作品通过优酷检索。集数仅在本机匹配，可在播放设置中关闭。',
                           ),
                           actions: [
                             TextButton(

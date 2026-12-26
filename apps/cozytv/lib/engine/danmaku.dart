@@ -3,14 +3,25 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 import 'dart:math';
+import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:html/parser.dart' show parseFragment;
 import 'package:http/http.dart' as http;
+import 'package:pointycastle/export.dart'
+    show
+        AESEngine,
+        CBCBlockCipher,
+        KeyParameter,
+        PKCS7Padding,
+        PaddedBlockCipherImpl,
+        PaddedBlockCipherParameters,
+        ParametersWithIV;
 import 'package:xml/xml.dart';
 
 import 'cloud_index.dart' show readCloudResponse;
 import 'episode_match.dart';
+import 'text_encoding.dart';
 import 'title_match.dart';
 import 'danmaku_sync.dart';
 
@@ -71,6 +82,9 @@ class _RankedComments {
       'upCnt',
       'voteUpCount',
       'praiseCount',
+      'fcount',
+      'lc',
+      'good',
       'weight',
     ]) {
       final value = data?[key];
@@ -598,9 +612,23 @@ class CozyDanmakuClient {
       if (enabled.contains(DanmakuPlatform.bili)) searchShows(term),
       if (enabled.contains(DanmakuPlatform.iqiyi)) _platforms.searchIqiyi(term),
       if (enabled.any(
-        (p) => p != DanmakuPlatform.bili && p != DanmakuPlatform.iqiyi,
+        (p) =>
+            p == DanmakuPlatform.qq ||
+            p == DanmakuPlatform.mango ||
+            p == DanmakuPlatform.youku,
       ))
         _platforms.searchCatalog(term, enabled),
+      if (enabled.contains(DanmakuPlatform.bahamut))
+        _platforms.searchBahamut(term),
+      if (enabled.contains(DanmakuPlatform.sohu)) _platforms.searchSohu(term),
+      if (enabled.contains(DanmakuPlatform.aiyifan))
+        _platforms.searchAiyifan(term),
+      if (enabled.contains(DanmakuPlatform.dandan))
+        _platforms.searchDandan(term),
+      if (enabled.contains(DanmakuPlatform.hanju)) _platforms.searchHanju(term),
+      if (enabled.contains(DanmakuPlatform.renren))
+        _platforms.searchRenren(term),
+      if (enabled.contains(DanmakuPlatform.acfun)) _platforms.searchAcfun(term),
     ];
     final results = await Future.wait(
       tasks.map(
@@ -710,7 +738,12 @@ class CozyDanmakuClient {
       line: line,
     );
     if (!validTitle(term) || key.unsafe) return [];
-    final shows = await catalog(term, platforms);
+    final List<DanmakuShow> shows;
+    try {
+      shows = await catalog(term, platforms);
+    } catch (_) {
+      return [];
+    }
     final result = await Future.wait(
       platforms.map((platform) async {
         final candidates = <DanmakuShow>[];
