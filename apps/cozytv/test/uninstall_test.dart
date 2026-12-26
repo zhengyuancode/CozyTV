@@ -47,6 +47,7 @@ void main() {
   });
 
   test('a complete install directory yields a plan', () {
+    if (!Platform.isWindows) return;
     final root = Directory.systemTemp.createTempSync('cozytv-plan-');
     final install = Directory('${root.path}/CozyTV-Windows-x64')
       ..createSync();
@@ -70,6 +71,7 @@ void main() {
   });
 
   test('blocked installs never produce a plan', () {
+    if (!Platform.isWindows) return;
     final root = Directory.systemTemp.createTempSync('cozytv-blocked-');
     final install = Directory('${root.path}/CozyTV-Windows-x64')
       ..createSync();

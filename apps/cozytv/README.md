@@ -294,6 +294,12 @@ Mac 实测《去你的岛》HD：原 b3 清单可访问，但其中 tsb3 分片�
 
 原始资源只读诊断：dart run tool/smoke_media.dart <media-url>，此工具检查原始清单及分片，不执行同源恢复；恢复逻辑见 lib/engine/hls_preparer.dart。
 
+### 启动检查更新与 Windows 卸载
+
+启动后客户端读取 GitHub Releases 公开源，按语义版本和 Build 号判断是否有新版本；离线、限流或解析失败不会打断使用。发现新版时可选择稍后、忽略该版本或打开发布页，忽略记录保存在本机设置中。
+
+Windows 发行目录包含 `uninstall-cozytv.ps1`，应用内「更多 → 卸载 CozyTV」会先复制脚本到临时目录再启动。脚本在删除前核对安装目录标识、数据目录和快捷方式指向，确认后才移除程序目录、`%APPDATA%\app.cozytv` 与临时残留。
+
 ### macOS 自用签名和夸克检查
 
 本机的登录钥匙串保存 CozyTV Local Code Signing 签名身份。私钥不可导出，系统信任设置不变。仓库根目录下被忽略的 `.tools/cozytv-signing.sha1` 只存该证书的公开指纹，供 codesign 选择身份。未配置指纹的机器和 CI 保持原签名流程。本地自签名包供本机使用，不能代替 Apple 公证。
