@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="CozyTV">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#1d4ed8"/>
+      <stop offset="0.55" stop-color="#2563eb"/>
+      <stop offset="1" stop-color="#06b6d4"/>
+    </linearGradient>
+  </defs>
+  <rect width="256" height="256" rx="56" fill="url(#bg)"/>
+  <rect x="44" y="56" width="168" height="120" rx="24" fill="none" stroke="#ffffff" stroke-width="12" opacity="0.96"/>
+  <path d="M108 92 L108 148 L154 120 Z" fill="#ffffff"/>
+  <rect x="84" y="198" width="88" height="12" rx="6" fill="#ffffff" opacity="0.85"/>
+</svg>

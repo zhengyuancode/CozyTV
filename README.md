@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="apps/cozytv/macos/Runner/Assets.xcassets/AppIcon.appiconset/app_icon_256.png" width="128" alt="CozyTV icon" />
+  <img src="apps/cozytv/assets/cozytv-icon.svg" width="128" alt="CozyTV icon" />
   <h1>CozyTV</h1>
   <p><strong>把内容源、搜索、播放、弹幕和「一起看」，装进一个客户端。</strong></p>
   <p>
