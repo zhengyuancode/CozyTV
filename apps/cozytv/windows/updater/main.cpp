@@ -51,6 +51,18 @@ std::wstring FullPath(const std::wstring& input) {
       GetFullPathNameW(input.c_str(), needed, buffer.data(), nullptr);
   if (written == 0 || written >= needed) return input;
   buffer.resize(written);
+  // Expand 8.3 short names (for example RUNNER~1) so paths from different
+  // APIs compare consistently.
+  const DWORD longNeeded = GetLongPathNameW(buffer.c_str(), nullptr, 0);
+  if (longNeeded > 0) {
+    std::wstring longBuffer(longNeeded, L'\0');
+    const DWORD longWritten =
+        GetLongPathNameW(buffer.c_str(), longBuffer.data(), longNeeded);
+    if (longWritten > 0 && longWritten < longNeeded) {
+      longBuffer.resize(longWritten);
+      buffer = longBuffer;
+    }
+  }
   while (buffer.size() > 1 &&
          (buffer.back() == L'\\' || buffer.back() == L'/')) {
     if (buffer.size() == 3 && buffer[1] == L':') break;

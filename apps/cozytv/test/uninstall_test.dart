@@ -102,5 +102,6 @@ void main() {
     expect(body, contains('cozytv.quark.temp'));
     expect(body, contains('.lock'));
     expect(body, contains('.lnk'));
+    expect(body, contains('GetLongPathNameW'));
   });
 }

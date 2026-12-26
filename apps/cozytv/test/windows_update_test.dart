@@ -334,6 +334,7 @@ void main() {
     expect(body, contains('RemoveTree'));
     expect(body, contains('cozytv-update-'));
     expect(body, contains('cozytv-update-worker-'));
+    expect(body, contains('GetLongPathNameW'));
   });
 
   test(
