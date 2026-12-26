@@ -294,11 +294,13 @@ Mac 实测《去你的岛》HD：原 b3 清单可访问，但其中 tsb3 分片�
 
 原始资源只读诊断：dart run tool/smoke_media.dart <media-url>，此工具检查原始清单及分片，不执行同源恢复；恢复逻辑见 lib/engine/hls_preparer.dart。
 
-### 启动检查更新与 Windows 卸载
+### 启动检查更新、应用内更新与 Windows 卸载
 
 启动后客户端读取 GitHub Releases 公开源，按语义版本和 Build 号判断是否有新版本；离线、限流或解析失败不会打断使用。发现新版时可选择稍后、忽略该版本或打开发布页，忽略记录保存在本机设置中。
 
-Windows 发行目录包含 `uninstall-cozytv.ps1`，应用内「更多 → 卸载 CozyTV」会先复制脚本到临时目录再启动。脚本在删除前核对安装目录标识、数据目录和快捷方式指向，确认后才移除程序目录、`%APPDATA%\app.cozytv` 与临时残留。
+Windows 版额外提供「立即更新」：从对应 Release 下载 `CozyTV-Windows-x64.zip` 与同名 `.sha256` 到 `%TEMP%\cozytv-update-…`，核对 SHA-256 后用 `archive` 在受限临时目录解压并检查核心文件。随后启动新版发行包里的 `updater.exe`，应用退出后由它复制自身为临时 worker：等待 CozyTV 退出，完整备份旧目录，将 staging 同步到安装目录并删除旧版多余文件；任一步失败会回滚旧版本。成功后清理 ZIP、staging、备份和 worker 临时文件，重新启动新版，不改动 `%APPDATA%` 用户数据。更新包缺失、校验不符、目录不可写或版本不匹配时不会修改程序目录。
+
+Windows 发行目录包含可双击的 `uninstall.exe`，应用内「更多 → 卸载 CozyTV」也会启动它。卸载程序先复制自身到临时目录，等待 CozyTV 退出并核对安装目录标识、数据目录和快捷方式指向，确认后才移除程序目录、`%APPDATA%\app.cozytv\CozyTV` 与临时残留。macOS 和 iOS 提供应用内「更多 → 清除本机数据…」入口，清空设置、历史、源配置和网盘令牌后退出应用。
 
 ### macOS 自用签名和夸克检查
 

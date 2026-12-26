@@ -215,11 +215,16 @@ void main() {
     final clock = ProgrammeClock();
     Duration s(int v) => Duration(seconds: v);
     expect(clock.update(s(388)), s(388));
+    expect(clock.holding, isFalse);
     expect(clock.update(s(0)), s(388));
+    expect(clock.holding, isTrue);
     expect(clock.update(s(30)), s(388));
+    expect(clock.holding, isTrue);
     expect(clock.update(s(389)), s(389));
+    expect(clock.holding, isFalse);
     clock.reset();
     expect(clock.update(s(0)), s(0));
+    expect(clock.holding, isFalse);
   });
   test('only complete explicit VOD cue pairs are stripped', () {
     const sample =

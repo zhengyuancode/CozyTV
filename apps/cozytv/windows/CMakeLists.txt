@@ -107,8 +107,37 @@ install(FILES "${AOT_LIBRARY}" DESTINATION "${INSTALL_BUNDLE_DATA_DIR}"
   CONFIGURATIONS Profile;Release
   COMPONENT Runtime)
 
-# Ship the uninstaller next to the executable so the app can offer a clean
-# removal of itself and its data.
-install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/runner/uninstall-cozytv.ps1"
-  DESTINATION "${CMAKE_INSTALL_PREFIX}"
+# Ship a double-clickable uninstaller next to the executable so users can
+# remove CozyTV and its local data without launching PowerShell themselves.
+add_executable(CozyTVUninstaller WIN32
+  "${CMAKE_CURRENT_SOURCE_DIR}/uninstaller/main.cpp"
+)
+set_target_properties(CozyTVUninstaller PROPERTIES OUTPUT_NAME "uninstall")
+apply_standard_settings(CozyTVUninstaller)
+target_link_libraries(CozyTVUninstaller PRIVATE
+  user32
+  shell32
+  ole32
+  uuid
+  version
+)
+install(TARGETS CozyTVUninstaller RUNTIME DESTINATION "${CMAKE_INSTALL_PREFIX}"
+  COMPONENT Runtime)
+
+# Ship a small native update helper next to the executable. The running app
+# hands the downloaded staging directory to it, exits, and lets the helper
+# replace files and relaunch CozyTV without a console window.
+add_executable(CozyTVUpdater WIN32
+  "${CMAKE_CURRENT_SOURCE_DIR}/updater/main.cpp"
+)
+set_target_properties(CozyTVUpdater PROPERTIES OUTPUT_NAME "updater")
+apply_standard_settings(CozyTVUpdater)
+target_link_libraries(CozyTVUpdater PRIVATE
+  user32
+  shell32
+  ole32
+  uuid
+  version
+)
+install(TARGETS CozyTVUpdater RUNTIME DESTINATION "${CMAKE_INSTALL_PREFIX}"
   COMPONENT Runtime)

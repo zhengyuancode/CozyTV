@@ -8,86 +8,51 @@ void main() {
     expect(cozyUninstallAvailable, Platform.isWindows);
   });
 
-  test('script is resolved from the install directory', () {
+  test('uninstaller is resolved from the install directory', () {
     expect(
       cozyUninstallerPath(r'C:\CozyTV\CozyTV-Windows-x64'),
-      r'C:\CozyTV\CozyTV-Windows-x64/uninstall-cozytv.ps1',
+      r'C:\CozyTV\CozyTV-Windows-x64/uninstall.exe',
     );
   });
 
-  test('temporary copy is unique per process and outside the install dir', () {
-    final script = cozyUninstallerTempPath(
-      tempDirectory: r'C:\Temp',
-      processId: 4321,
-    );
-    expect(script, r'C:\Temp/cozytv-uninstall-4321.ps1');
+  test('default data directory matches Flutter application support path', () {
     expect(
-      script.startsWith(cozyInstallDirectory),
-      isFalse,
-      reason: 'the install directory is deleted by the uninstaller',
+      cozyDefaultDataDirectory(appData: r'C:\Users\me\AppData\Roaming'),
+      r'C:\Users\me\AppData\Roaming/app.cozytv/CozyTV',
     );
+    expect(cozyDefaultDataDirectory(appData: ''), isEmpty);
   });
 
-  test('arguments run the copied script against the install directory', () {
+  test('arguments pass the install directory to the uninstaller', () {
     expect(
       cozyUninstallerArguments(
-        r'C:\Temp/cozytv-uninstall-1.ps1',
         installDirectory: r'D:\CozyTV\CozyTV-Windows-x64',
       ),
-      [
-        '-NoProfile',
-        '-ExecutionPolicy',
-        'Bypass',
-        '-File',
-        r'C:\Temp/cozytv-uninstall-1.ps1',
-        '-InstallDir',
-        r'D:\CozyTV\CozyTV-Windows-x64',
-      ],
+      ['--install-dir', r'D:\CozyTV\CozyTV-Windows-x64', '--silent'],
     );
   });
 
-  test('a complete install directory yields a plan', () {
+  test('a complete install directory is allowed', () {
     if (!Platform.isWindows) return;
     final root = Directory.systemTemp.createTempSync('cozytv-plan-');
-    final install = Directory('${root.path}/CozyTV-Windows-x64')
-      ..createSync();
+    final install = Directory('${root.path}/CozyTV-Windows-x64')..createSync();
     File('${install.path}/$cozyExecutableName').writeAsStringSync('x');
     Directory('${install.path}/data').createSync();
-    File(cozyUninstallerPath(install.path)).writeAsStringSync('# script');
-    final data = Directory('${root.path}/app.cozytv')..createSync();
+    File(cozyUninstallerPath(install.path)).writeAsStringSync('MZ');
 
-    final plan = cozyUninstallPlan(
-      installDirectory: install.path,
-      dataDirectory: data.path,
-      tempDirectory: root.path,
-    );
-    expect(plan, isNotNull);
-    expect(plan!.installDirectory, install.path);
-    expect(plan.dataDirectory, data.path);
-    expect(plan.script, startsWith(root.path));
-    expect(plan.arguments().last, install.path);
+    expect(cozyUninstallBlockedReason(installDirectory: install.path), isNull);
 
     root.deleteSync(recursive: true);
   });
 
-  test('blocked installs never produce a plan', () {
+  test('incomplete installs are blocked', () {
     if (!Platform.isWindows) return;
     final root = Directory.systemTemp.createTempSync('cozytv-blocked-');
-    final install = Directory('${root.path}/CozyTV-Windows-x64')
-      ..createSync();
-    final data = Directory('${root.path}/app.cozytv')..createSync();
+    final install = Directory('${root.path}/CozyTV-Windows-x64')..createSync();
 
     expect(
       cozyUninstallBlockedReason(installDirectory: install.path),
       contains(cozyExecutableName),
-    );
-    expect(
-      cozyUninstallPlan(
-        installDirectory: install.path,
-        dataDirectory: data.path,
-        tempDirectory: root.path,
-      ),
-      isNull,
     );
 
     File('${install.path}/$cozyExecutableName').writeAsStringSync('x');
@@ -97,7 +62,12 @@ void main() {
     );
 
     Directory('${install.path}/data').createSync();
-    File(cozyUninstallerPath(install.path)).writeAsStringSync('# script');
+    expect(
+      cozyUninstallBlockedReason(installDirectory: install.path),
+      contains(cozyUninstallerFileName),
+    );
+
+    File(cozyUninstallerPath(install.path)).writeAsStringSync('MZ');
     expect(cozyUninstallBlockedReason(installDirectory: install.path), isNull);
 
     root.deleteSync(recursive: true);
@@ -118,19 +88,19 @@ void main() {
     }
   });
 
-  test('shipped script validates before deleting anything', () {
-    final script = File('windows/runner/uninstall-cozytv.ps1');
-    expect(script.existsSync(), isTrue);
-    final body = script.readAsStringSync();
+  test('shipped uninstaller validates before deleting app data', () {
+    final source = File('windows/uninstaller/main.cpp');
+    expect(source.existsSync(), isTrue);
+    final body = source.readAsStringSync();
     expect(body, contains('CozyTV.exe'));
-    expect(body, contains('Test-ForbiddenLocation'));
+    expect(body, contains('uninstall.exe'));
+    expect(body, contains('IsForbiddenLocation'));
     expect(body, contains('ProductName'));
-    expect(body, contains('Remove-Tree'));
-    expect(body, contains(r'$InstallDir'));
-    expect(body, contains(r'$DataDir'));
+    expect(body, contains('RemoveTree'));
     expect(body, contains('app.cozytv'));
-    expect(body, contains('shared_preferences.json'));
-    expect(body, contains('cozytv-*'));
-    expect(body, contains('*.lnk'));
+    expect(body, contains('cozytv-'));
+    expect(body, contains('cozytv.quark.temp'));
+    expect(body, contains('.lock'));
+    expect(body, contains('.lnk'));
   });
 }

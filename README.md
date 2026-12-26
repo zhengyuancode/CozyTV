@@ -17,7 +17,7 @@
 
 CozyTV 是独立研发、基于 Flutter 构建的跨平台视频播放器。macOS、iPhone / iPad 和 Windows 共用同一套客户端，内容发现、全源搜索、播放、弹幕和双人观看都在本机完成。
 
-当前版本：**v0.1.11（Build 67）**。使用「一起看」时，建议双方安装相同构建版本。
+当前版本：**v0.1.12（Build 68）**。使用「一起看」时，建议双方安装相同构建版本。
 
 ## 选择你的平台
 
@@ -26,10 +26,18 @@ CozyTV 是独立研发、基于 Flutter 构建的跨平台视频播放器。macO
 | 平台 | 安装包 | 安装方式 | 查看指南 |
 | --- | --- | --- | --- |
 | **macOS** | [`CozyTV.dmg`](https://github.com/zhengyuancode/CozyTV/releases/latest) | 打开镜像，将应用拖入「应用程序」。本机签名，未经 Apple 公证。 | [macOS 安装指南](USER_GUIDE.md#macos) |
-| **Windows x64** | [`CozyTV-Windows-x64.zip`](https://github.com/zhengyuancode/CozyTV/releases/latest) | 完整解压到新目录后运行 `CozyTV.exe`，保留依赖文件和卸载脚本。 | [Windows x64 安装指南](USER_GUIDE.md#windows-x64) |
+| **Windows x64** | [`CozyTV-Windows-x64.zip`](https://github.com/zhengyuancode/CozyTV/releases/latest) | 完整解压到新目录后运行 `CozyTV.exe`，保留全部依赖文件；新版支持应用内一键更新。 | [Windows x64 安装指南](USER_GUIDE.md#windows-x64) |
 | **iPhone / iPad** | [`CozyTV.ipa`](https://github.com/zhengyuancode/CozyTV/releases/latest) | 未签名真机包，由 SideInstaller 使用 Apple ID 在本机签名安装。 | [iPhone / iPad 安装指南](USER_GUIDE.md#iphone--ipad) |
 
 > **iPhone / iPad 首次安装**需要配置 SideInstaller 和配对文件；只有纯远程配对文件（iOS 26.4–26.x）或 iOS 27 自配对才需要 WireGuard Loopback，iloader 导出的含 lockdown 记录的配对文件可直连、无需 VPN。已经配置好的用户可以直接按指南安装、覆盖更新或续签。
+
+### 更新已有版本
+
+- **macOS**：在 Releases 下载新版 `CozyTV.dmg`，退出 CozyTV 后打开镜像，把 `CozyTV` 拖到「应用程序」并选择替换旧版。设置、观看历史和登录状态会保留。
+- **Windows x64**：在应用启动后的更新提示中点击「立即更新」即可下载、校验并自动重启完成替换。从旧版首次升级或应用内更新失败时，下载 `CozyTV-Windows-x64.zip` 完整解压到新目录后运行 `CozyTV.exe`，保留同目录的 DLL、`data` 子目录、`uninstall.exe` 和 `updater.exe`；不要只复制 `CozyTV.exe`。
+- **iPhone / iPad**：下载新版 `CozyTV.ipa`，打开 SideInstaller →「安装」页 → 选择「自定义 .ipa」→「导入 .ipa」选中新版，沿用原 Apple ID、签名团队和默认应用标识点「按原样安装」。不要先卸载旧版，覆盖安装会保留本机设置、观看历史和登录状态；续签只延长签名有效期，不会升级版本。
+
+详细更新步骤见[自动检查更新](USER_GUIDE.md#自动检查更新)，各平台安装指南见上表。
 
 Release 页面为每个安装包提供同名的 `.sha256` 校验文件。需要校验时，可在下载目录执行：
 
@@ -60,7 +68,7 @@ Get-FileHash -Algorithm SHA256 .\CozyTV-Windows-x64.zip
 | 观看历史 | 记住上次的片源、线路、剧集、播放位置和弹幕状态，支持单条删除或一键清空。 |
 | 双人一起看 | 通过一次性邀请连接好友，同步播放进度、暂停、倍速、换集和弹幕设置，并提供临时聊天。 |
 | 网盘播放 | 支持内置网盘目录、按需登录、原文件直链与临时转存播放，并在后台清理本机创建的临时副本。 |
-| 应用内更新 | 启动后自动检查 GitHub Releases 新版本，可稍后处理、忽略此版本或前往发布页；Windows 版还提供应用内卸载。 |
+| 应用内更新 | 启动后自动检查 GitHub Releases 新版本，可稍后处理、忽略此版本或前往发布页；Windows 版可直接在应用内下载、校验并自动重启完成更新，还提供应用内卸载。 |
 
 ## 常见问题
 
@@ -77,9 +85,9 @@ Get-FileHash -Algorithm SHA256 .\CozyTV-Windows-x64.zip
 </details>
 
 <details>
-<summary><b>Windows 启动提示缺少 DLL 或脚本？</b></summary>
+<summary><b>Windows 启动提示缺少 DLL 或 data？</b></summary>
 
-通常是只解压了单个 `CozyTV.exe`。请重新将整个 ZIP 完整解压，并保留 `data` 子目录、DLL、`CozyTV.exe` 和 `uninstall-cozytv.ps1`。
+通常是只解压了单个 `CozyTV.exe`。请重新将整个 ZIP 完整解压，并保留全部文件：`data` 子目录、DLL、`CozyTV.exe`、`uninstall.exe` 和 `updater.exe`。
 </details>
 
 <details>

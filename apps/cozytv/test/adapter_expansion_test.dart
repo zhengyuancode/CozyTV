@@ -181,6 +181,11 @@ void main() {
       cozyNetworkReadFailure('tcp: ffurl_read returned 0xffffffc4'),
       isTrue,
     );
+    expect(
+      cozyNetworkReadFailure('tcp: ffurl_read returned 0xdfb9b0bb'),
+      isTrue,
+    );
+    expect(cozyNetworkReadFailure('ffurl_read returned -60'), isTrue);
     expect(cozyNetworkReadFailure('HTTP 403'), isFalse);
   });
 }

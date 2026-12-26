@@ -72,10 +72,12 @@ Compress-Archive -Path "$release/*" -DestinationPath $zip -Force
 Get-FileHash -Algorithm SHA256 $zip
 ```
 
-解压到新目录后运行 `CozyTV.exe`，保留同目录的 DLL 和 `data` 子目录。发行目录同时包含 `uninstall-cozytv.ps1`：应用内「更多 → 卸载 CozyTV」会把它复制到临时目录后启动，删除安装目录、`%APPDATA%\app.cozytv`（设置、历史与令牌）、指向安装目录的桌面快捷方式和 `%TEMP%\cozytv-*` 残留。[Flutter Windows 分发说明](https://docs.flutter.dev/deployment/windows)
+解压到新目录后运行 `CozyTV.exe`，保留同目录的 DLL 和 `data` 子目录。发行目录同时包含可双击的 `uninstall.exe`：应用内「更多 → 卸载 CozyTV」也会启动它。卸载程序会删除安装目录、`%APPDATA%\app.cozytv\CozyTV`（设置、历史与令牌）、指向安装目录的桌面和开始菜单快捷方式，以及 `%TEMP%` 中 `cozytv-*` 与 `cozytv.quark.temp*.lock` 残留。发行目录还包含应用内更新辅助程序 `updater.exe`：应用下载并校验 `CozyTV-Windows-x64.zip` 及同名 `.sha256` 后交给它，在应用退出后替换程序文件、清理旧版残留与临时目录并重新启动。CI 的 Windows 冒烟测试会验证更新替换、残留清理、数据保留和版本不匹配拒绝。[Flutter Windows 分发说明](https://docs.flutter.dev/deployment/windows)
 
 ## 提交与发布
 
 提交源码、测试、原生工程、依赖锁文件和文档。SDK、依赖缓存、日志、签名材料、账号状态和构建产物留在本机。正式安装包与校验文件通过 GitHub Releases 提供。
 
 桌面 CI 在 macOS 和 Windows 上执行依赖还原、静态检查、测试和构建。发布时以同一提交打包各平台，核对应用版本与构建号，并附上 SHA-256 校验值。[桌面 CI](.github/workflows/cozytv-client.yml)
+
+Release 正文使用[发布说明模板](.github/RELEASE_NOTES_TEMPLATE.md)，在「本次更新」后必须保留「如何更新」和「下载与校验」：应用内「查看发布页」会直接把用户带到 Release 页面，macOS、Windows、iPhone / iPad 都要写清如何覆盖更新并保留用户数据。尤其要写明 iPhone / iPad 需在 SideInstaller 的「安装 → 自定义 .ipa → 导入 .ipa」选择新版 `CozyTV.ipa` 后按原样安装，不要先卸载旧版；Windows 要区分应用内「立即更新」和手动解压，并提醒保留 `data`、DLL、`uninstall.exe` 和 `updater.exe`。已发布版本的说明缺少这些内容时也要补全。

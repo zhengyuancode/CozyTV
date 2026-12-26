@@ -42,6 +42,82 @@ jobs:
       - name: Build desktop preview
         working-directory: apps/cozytv
         run: flutter build ${{ matrix.target }} --release
+      - name: Smoke test Windows uninstaller
+        if: matrix.target == 'windows'
+        shell: pwsh
+        working-directory: apps/cozytv
+        run: |
+          $release = 'build/windows/x64/runner/Release'
+          if (-not (Test-Path "$release/uninstall.exe")) { throw 'uninstall.exe missing' }
+          $root = Join-Path $env:RUNNER_TEMP ("cozytv-uninstall-test-" + [guid]::NewGuid())
+          $install = Join-Path $root 'install'
+          New-Item -ItemType Directory -Path $install -Force | Out-Null
+          New-Item -ItemType Directory -Path (Join-Path $install 'data') -Force | Out-Null
+          Copy-Item "$release/CozyTV.exe" (Join-Path $install 'CozyTV.exe')
+          Copy-Item "$release/uninstall.exe" (Join-Path $install 'uninstall.exe')
+          $appData = Join-Path $root 'AppData'
+          $data = Join-Path $appData 'app.cozytv\CozyTV'
+          New-Item -ItemType Directory -Path $data -Force | Out-Null
+          Set-Content -Path (Join-Path $data 'shared_preferences.json') -Value '{}'
+          Set-Content -Path (Join-Path $data 'flutter_secure_storage.dat') -Value 'token'
+          $env:APPDATA = $appData
+          & (Join-Path $install 'uninstall.exe') --silent --install-dir $install
+          $deadline = (Get-Date).AddSeconds(30)
+          while ((Test-Path $install -or Test-Path (Join-Path $appData 'app.cozytv')) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 250 }
+          if (Test-Path $install) { throw 'install directory was not removed' }
+          if (Test-Path (Join-Path $appData 'app.cozytv')) { throw 'app data was not removed' }
+      - name: Smoke test Windows updater
+        if: matrix.target == 'windows'
+        shell: pwsh
+        working-directory: apps/cozytv
+        run: |
+          $release = 'build/windows/x64/runner/Release'
+          if (-not (Test-Path "$release/updater.exe")) { throw 'updater.exe missing' }
+          $pubspec = Get-Content 'pubspec.yaml' -Raw
+          if ($pubspec -notmatch '(?m)^version:\s*(\d+\.\d+\.\d+)\+') { throw 'version missing' }
+          $version = $Matches[1]
+          $tempRoot = [System.IO.Path]::GetTempPath().TrimEnd('\', '/')
+          $id = [guid]::NewGuid().ToString('N')
+          $install = Join-Path $tempRoot "cozytv-update-install-$id"
+          $job = Join-Path $tempRoot "cozytv-update-smoke-$id"
+          $staging = Join-Path $job 'staging'
+          $runner = Join-Path $tempRoot "cozytv-update-runner-$id.exe"
+          New-Item -ItemType Directory -Path $install -Force | Out-Null
+          Copy-Item "$release/*" $install -Recurse -Force
+          New-Item -ItemType Directory -Path $staging -Force | Out-Null
+          Copy-Item "$release/*" $staging -Recurse -Force
+          Set-Content -Path (Join-Path $install 'old-stale.txt') -Value 'old'
+          Set-Content -Path (Join-Path $staging 'data\new-marker.txt') -Value 'new'
+          Copy-Item "$release/updater.exe" $runner
+          $appData = Join-Path $tempRoot "cozytv-update-appdata-$id"
+          $data = Join-Path $appData 'app.cozytv\CozyTV'
+          New-Item -ItemType Directory -Path $data -Force | Out-Null
+          Set-Content -Path (Join-Path $data 'shared_preferences.json') -Value '{}'
+          $previousAppData = $env:APPDATA
+          $env:APPDATA = $appData
+          try {
+            $process = Start-Process -FilePath $runner -ArgumentList @('--apply-update','--wait','--no-relaunch','--silent','--install-dir',$install,'--staging',$staging,'--version',$version) -Wait -PassThru
+            if ($process.ExitCode -ne 0) { throw "updater failed with exit code $($process.ExitCode)" }
+            if (Test-Path $job) { throw 'update job directory was not removed' }
+            if (Test-Path (Join-Path $install 'old-stale.txt')) { throw 'stale file was not removed' }
+            $marker = Get-Content (Join-Path $install 'data\new-marker.txt') -ErrorAction Stop
+            if ($marker.Trim() -ne 'new') { throw 'new file was not copied' }
+            foreach ($required in @('CozyTV.exe','uninstall.exe','updater.exe','data\app.so')) {
+              if (-not (Test-Path (Join-Path $install $required))) { throw "$required missing after update" }
+            }
+            if (-not (Test-Path (Join-Path $data 'shared_preferences.json'))) { throw 'app data was removed by update' }
+            Set-Content -Path (Join-Path $install 'keep.txt') -Value 'keep'
+            New-Item -ItemType Directory -Path $staging -Force | Out-Null
+            Copy-Item "$release/*" $staging -Recurse -Force
+            $bad = Start-Process -FilePath $runner -ArgumentList @('--apply-update','--wait','--no-relaunch','--silent','--install-dir',$install,'--staging',$staging,'--version','9.9.9') -Wait -PassThru
+            if ($bad.ExitCode -eq 0) { throw 'version mismatch was accepted' }
+            if (-not (Test-Path (Join-Path $install 'keep.txt'))) { throw 'install changed on rejected update' }
+            if (Test-Path $job) { throw 'rejected update left temporary files' }
+          } finally {
+            $env:APPDATA = $previousAppData
+            Remove-Item -Recurse -Force $install,$job,$appData -ErrorAction SilentlyContinue
+            Remove-Item -Force $runner -ErrorAction SilentlyContinue
+          }
       - name: Archive macOS application with permissions and symlinks
         if: matrix.target == 'macos'
         working-directory: apps/cozytv

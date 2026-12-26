@@ -14,6 +14,7 @@ import '../engine/cloud_index.dart';
 import '../engine/douban_posters.dart';
 import '../engine/douban_recommendations.dart';
 import '../engine/global_search.dart';
+import '../engine/local_data.dart';
 import '../engine/title_match.dart';
 import '../engine/models.dart';
 import '../engine/source_discovery.dart';
@@ -275,7 +276,7 @@ class _CozyHomeState extends State<CozyHome> {
         title: const Text('卸载 CozyTV'),
         content: const Text(
           '将删除 CozyTV 程序目录，以及保存在本机的设置、观看历史、搜索历史和网盘账号令牌，'
-          '并移除指向 CozyTV 的桌面快捷方式。此操作无法撤销。',
+          '并移除指向 CozyTV 的桌面和开始菜单快捷方式。此操作无法撤销。',
         ),
         actions: [
           TextButton(
@@ -293,7 +294,38 @@ class _CozyHomeState extends State<CozyHome> {
     final started = await launchCozyUninstaller();
     if (!mounted) return;
     if (!started) {
-      _message('无法启动卸载程序，请手动删除安装目录与 %APPDATA%\\app.cozytv');
+      _message('无法启动卸载程序，请手动删除安装目录与 %APPDATA%\\app.cozytv\\CozyTV');
+      return;
+    }
+    quitCozyApp();
+  }
+
+  Future<void> _clearLocalData() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('清除本机数据'),
+        content: const Text(
+          '将清除保存在本机的设置、观看历史、搜索历史、源配置和网盘账号令牌。'
+          'CozyTV 随后会退出，应用本体不会被删除。此操作无法撤销。',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('取消'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('清除'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    try {
+      await clearCozyLocalData();
+    } catch (_) {
+      if (mounted) _message('清除本机数据失败，请稍后重试');
       return;
     }
     quitCozyApp();
@@ -1195,18 +1227,25 @@ class _CozyHomeState extends State<CozyHome> {
             icon: const Icon(Icons.settings_input_component),
             label: const Text('源管理'),
           ),
-          if (cozyUninstallAvailable)
+          if (cozyUninstallAvailable || cozyClearLocalDataAvailable)
             PopupMenuButton<String>(
               tooltip: '更多',
               icon: const Icon(Icons.more_vert),
-              itemBuilder: (context) => const [
-                PopupMenuItem<String>(
-                  value: 'uninstall',
-                  child: Text('卸载 CozyTV…'),
-                ),
+              itemBuilder: (context) => [
+                if (cozyClearLocalDataAvailable)
+                  const PopupMenuItem<String>(
+                    value: 'clear-data',
+                    child: Text('清除本机数据…'),
+                  ),
+                if (cozyUninstallAvailable)
+                  const PopupMenuItem<String>(
+                    value: 'uninstall',
+                    child: Text('卸载 CozyTV…'),
+                  ),
               ],
               onSelected: (value) {
                 if (value == 'uninstall') _uninstall();
+                if (value == 'clear-data') _clearLocalData();
               },
             ),
           const SizedBox(width: 12),

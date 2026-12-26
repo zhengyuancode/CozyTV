@@ -760,7 +760,11 @@ class _CozyWatchState extends State<CozyWatch> with WidgetsBindingObserver {
         _record();
         _danmaku.showMessage('播放中断，请切换剧集或退出全屏重试');
         _retryAt = _player.retryPosition;
-        setState(() => _error = '播放失败：$error');
+        setState(
+          () => _error = cozyNetworkReadFailure(error)
+              ? '网络读取中断，请重试或切换线路'
+              : '播放失败：$error',
+        );
         unawaited(_player.stop());
       },
     );

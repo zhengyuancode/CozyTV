@@ -1033,11 +1033,7 @@ class CozyDanmaku extends ChangeNotifier {
             bufferingIndicatorBuilder: indicator,
             bottomButtonBar: buttons,
           ),
-          child: _TapPlayPause(
-            player: player,
-            controlsVisible: _controlsVisible,
-            child: MaterialVideoControls(state),
-          ),
+          child: MaterialVideoControls(state),
         );
       default:
         return _TapPlayPause(
@@ -1167,9 +1163,11 @@ class _ControlsPresenceState extends State<_ControlsPresence> {
   Widget build(BuildContext context) => const SizedBox.shrink();
 }
 
-// MaterialVideoControls on mobile only toggles controls visibility on tap.
-// Listen without entering the gesture arena so buttons, double-tap seek and
-// drag gestures keep working, and toggle playback for background taps.
+// MaterialVideoControls on mobile only toggles controls visibility on tap,
+// which is the expected touch behaviour: tapping the video reveals or hides
+// the controls instead of pausing playback. On desktop, listen without
+// entering the gesture arena so buttons and drag gestures keep working, and
+// toggle playback for mouse clicks on the video area.
 class _TapPlayPause extends StatefulWidget {
   const _TapPlayPause({
     required this.player,

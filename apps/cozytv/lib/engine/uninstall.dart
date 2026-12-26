@@ -1,76 +1,48 @@
 import 'dart:io';
 
-/// 卸载脚本随发行目录一起分发，安装规则见 windows/runner/CMakeLists.txt。
-const cozyUninstallerFileName = 'uninstall-cozytv.ps1';
+/// 卸载程序随发行目录一起分发，安装规则见 windows/CMakeLists.txt。
+const cozyUninstallerFileName = 'uninstall.exe';
 
-/// 发行目录中的可执行文件名与数据目录名，卸载前会逐项校验。
+/// 发行目录中的可执行文件名，卸载前会逐项校验。
 const cozyExecutableName = 'CozyTV.exe';
+
+/// Flutter path_provider 在 Windows 按 VERSIONINFO 的 CompanyName 和
+/// ProductName 生成应用支持目录，对应 %APPDATA%\app.cozytv\CozyTV。
 const cozyAppDataDirectoryName = 'app.cozytv';
+const cozyAppSupportDirectoryName = 'CozyTV';
 
 /// 只有 Windows 提供独立卸载程序，其他平台由系统方式卸载应用与数据。
 bool get cozyUninstallAvailable => Platform.isWindows;
 
 /// 当前安装目录，即 CozyTV.exe 所在目录。
-String get cozyInstallDirectory => File(Platform.resolvedExecutable).parent.path;
+String get cozyInstallDirectory =>
+    File(Platform.resolvedExecutable).parent.path;
 
-/// 默认数据目录，即 %APPDATA%\app.cozytv；APPDATA 不可用时返回空串。
-String cozyDefaultDataDirectory() {
-  final appData = Platform.environment['APPDATA'];
-  if (appData == null || appData.isEmpty) return '';
-  return '$appData/$cozyAppDataDirectoryName';
+/// 默认数据目录，即 %APPDATA%\app.cozytv\CozyTV；APPDATA 不可用时返回空串。
+String cozyDefaultDataDirectory({String? appData}) {
+  final root = appData ?? Platform.environment['APPDATA'];
+  if (root == null || root.isEmpty) return '';
+  return '$root/$cozyAppDataDirectoryName/$cozyAppSupportDirectoryName';
 }
 
-/// 卸载脚本在安装目录中的路径。
+/// 卸载程序在安装目录中的路径。
 String cozyUninstallerPath([String? installDirectory]) {
   final directory = installDirectory ?? cozyInstallDirectory;
   return '$directory/$cozyUninstallerFileName';
 }
 
-/// 脚本复制到临时目录后的路径；安装目录随后会被整个删除。
-String cozyUninstallerTempPath({String? tempDirectory, int? processId}) {
-  final directory = tempDirectory ?? Directory.systemTemp.path;
-  return '$directory/cozytv-uninstall-${processId ?? pid}.ps1';
-}
-
-/// 可执行的卸载计划。
-class CozyUninstallPlan {
-  const CozyUninstallPlan({
-    required this.script,
-    required this.installDirectory,
-    required this.dataDirectory,
-  });
-
-  /// 临时目录中的脚本副本。
-  final String script;
-
-  /// 待删除的安装目录。
-  final String installDirectory;
-
-  /// 待删除的数据目录，可能不存在。
-  final String dataDirectory;
-
-  List<String> arguments() => cozyUninstallerArguments(
-    script,
-    installDirectory: installDirectory,
-  );
-}
-
-/// 传给卸载程序的参数。
-List<String> cozyUninstallerArguments(
-  String script, {
-  String? installDirectory,
-}) => [
-  '-NoProfile',
-  '-ExecutionPolicy',
-  'Bypass',
-  '-File',
-  script,
-  '-InstallDir',
+/// 传给卸载程序的参数；应用内已经确认过，所以跳过卸载程序自己的确认框。
+List<String> cozyUninstallerArguments({String? installDirectory}) => [
+  '--install-dir',
   installDirectory ?? cozyInstallDirectory,
+  '--silent',
 ];
 
-String _normalize(String path) =>
-    path.trim().replaceAll('\\', '/').replaceAll(RegExp(r'/+$'), '').toLowerCase();
+String _normalize(String path) => path
+    .trim()
+    .replaceAll('\\', '/')
+    .replaceAll(RegExp(r'/+$'), '')
+    .toLowerCase();
 
 /// 系统关键位置，绝不作为安装目录删除。
 Iterable<String> _protectedDirectories() sync* {
@@ -112,46 +84,18 @@ String? cozyUninstallBlockedReason({String? installDirectory}) {
   return null;
 }
 
-/// 生成卸载计划；校验不通过时返回 null，原因见 [cozyUninstallBlockedReason]。
-CozyUninstallPlan? cozyUninstallPlan({
-  String? installDirectory,
-  String? dataDirectory,
-  String? tempDirectory,
-}) {
+/// 启动独立卸载程序；卸载程序会先复制到临时目录再等待应用退出。
+///
+/// 返回 false 表示校验失败、卸载程序缺失或启动失败，此时调用方应提示用户手动删除。
+Future<bool> launchCozyUninstaller({String? installDirectory}) async {
   if (cozyUninstallBlockedReason(installDirectory: installDirectory) != null) {
-    return null;
+    return false;
   }
   final directory = installDirectory ?? cozyInstallDirectory;
-  final data = dataDirectory ?? cozyDefaultDataDirectory();
-  if (data.isEmpty) return null;
-  return CozyUninstallPlan(
-    script: cozyUninstallerTempPath(tempDirectory: tempDirectory),
-    installDirectory: directory,
-    dataDirectory: data,
-  );
-}
-
-/// 把卸载脚本复制到临时目录并以独立进程启动。
-///
-/// 返回 false 表示校验失败、脚本缺失或启动失败，此时调用方应提示用户手动删除。
-Future<bool> launchCozyUninstaller({
-  String? installDirectory,
-  String? dataDirectory,
-  String? tempDirectory,
-}) async {
-  final plan = cozyUninstallPlan(
-    installDirectory: installDirectory,
-    dataDirectory: dataDirectory,
-    tempDirectory: tempDirectory,
-  );
-  if (plan == null) return false;
-  final source = File(cozyUninstallerPath(plan.installDirectory));
-  if (!source.existsSync()) return false;
   try {
-    await source.copy(plan.script);
     await Process.start(
-      'powershell.exe',
-      plan.arguments(),
+      cozyUninstallerPath(directory),
+      cozyUninstallerArguments(installDirectory: directory),
       mode: ProcessStartMode.detached,
     );
     return true;

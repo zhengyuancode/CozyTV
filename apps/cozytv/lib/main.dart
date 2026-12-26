@@ -15,6 +15,7 @@ import 'ui/cozy_player.dart';
 import 'ui/home.dart';
 import 'ui/quark_account.dart';
 import 'ui/update_dialog.dart';
+import 'ui/windows_update_dialog.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -179,10 +180,21 @@ class _CozyTVAppState extends State<CozyTVApp> {
       if (!mounted) return;
       final dialogContext = _dialogContext;
       if (dialogContext == null || !dialogContext.mounted) return;
-      final action = await showCozyUpdateDialog(dialogContext, update);
+      final action = await showCozyUpdateDialog(
+        dialogContext,
+        update,
+        canInstallInApp: Platform.isWindows,
+      );
       if (!mounted || action == null) return;
       if (action == CozyUpdateAction.ignore) {
         await prefs.setString(_ignoredUpdateKey, identity);
+        return;
+      }
+      if (action == CozyUpdateAction.update && Platform.isWindows) {
+        final updateContext = _dialogContext;
+        if (updateContext != null && updateContext.mounted) {
+          await runCozyWindowsUpdate(updateContext, update);
+        }
         return;
       }
       if (action == CozyUpdateAction.open) {

@@ -5,7 +5,7 @@ import 'package:media_kit/media_kit.dart';
 import 'playback_cache.dart';
 
 bool cozyNetworkReadFailure(String message) => RegExp(
-  r'ffurl_read returned (?:0x[f]+c4|-60)|connection timed out|connection reset by peer|network is unreachable|operation timed out',
+  r'ffurl_read returned|connection timed out|connection reset by peer|network is unreachable|operation timed out',
   caseSensitive: false,
 ).hasMatch(message);
 
@@ -19,6 +19,11 @@ bool quarkMediaExpired(String error) => RegExp(
 class ProgrammeClock {
   Duration? _anchor;
   final _wait = Stopwatch();
+
+  /// True while an inserted break reports its own clock near zero. The last
+  /// programme timestamp is held so the timeline and danmaku do not jump back.
+  bool get holding => _wait.isRunning;
+
   void reset() {
     _anchor = null;
     _wait
@@ -56,8 +61,11 @@ class CozyPlayer extends Player {
   CozyPlayer({required this.onFailure, super.platformPlayer}) {
     _errors = stream.error.listen(_handleError);
     _positionEvents = stream.position.listen((raw) {
-      _lastPosition = _clock.update(raw);
-      _positions.add(_lastPosition!);
+      final wasHolding = _clock.holding;
+      final held = _clock.update(raw);
+      _lastPosition = held;
+      _positions.add(held);
+      if (!wasHolding && _clock.holding) _skipAdBreak(held);
     });
     _playing = stream.playing.listen((_) => _updateCache());
     _duration = stream.duration.listen((_) => _updateCache());
@@ -71,6 +79,7 @@ class CozyPlayer extends Player {
   final _positions = StreamController<Duration>.broadcast();
   late final StreamSubscription<Duration> _positionEvents;
   Duration? _lastPosition;
+  DateTime? _lastAdSkip;
   final void Function(String) onFailure;
   late final StreamSubscription<String> _errors;
   StreamSubscription<Duration>? _progress;
@@ -93,6 +102,7 @@ class CozyPlayer extends Player {
   void _closeCache() {
     _clock.reset();
     _lastPosition = null;
+    _lastAdSkip = null;
     _generation++;
     _cache?.dispose();
     _cache = null;
@@ -171,7 +181,7 @@ class CozyPlayer extends Player {
     if (roomAllowsSeek?.call(duration) != false) await seekLocal(duration);
   }
 
-  Future<void> seekLocal(Duration duration) async {
+  Future<void> seekLocal(Duration duration, {bool quiet = false}) async {
     final end = state.duration;
     if (end <= Duration.zero) return;
     final target = duration < Duration.zero
@@ -188,10 +198,26 @@ class CozyPlayer extends Player {
       await super.seek(target);
     } catch (_) {
       if (_target == target) {
-        onFailure('无法跳转到指定位置');
+        if (!quiet) onFailure('无法跳转到指定位置');
         resetSeek();
       }
     }
+  }
+
+  // An inserted break reports its own clock near zero. Re-enter the programme
+  // one second past the frozen timeline position instead of playing the break
+  // or letting a relative seek restart from the break's zero.
+  void _skipAdBreak(Duration frozen) {
+    final target = frozen + const Duration(seconds: 1);
+    final now = DateTime.now();
+    final previous = _lastAdSkip;
+    if (previous != null &&
+        now.difference(previous) < const Duration(seconds: 5)) {
+      return;
+    }
+    if (roomAllowsSeek?.call(target) == false) return;
+    _lastAdSkip = now;
+    unawaited(seekLocal(target, quiet: true));
   }
 
   // Only time out a stalled request. New buffered media renews the window.

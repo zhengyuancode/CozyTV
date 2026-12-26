@@ -2,7 +2,7 @@
 
 本手册面向使用 CozyTV 的普通用户，涵盖 macOS、Windows 和 iPhone / iPad 的安装、更新、基础操作与常见问题。开发、测试和打包流程请见 [开发与打包手册](BUILDING.md)。
 
-当前版本：**v0.1.11（Build 67）**
+当前版本：**v0.1.12（Build 68）**
 
 > **先选择你的平台：** [macOS](#macos) · [Windows x64](#windows-x64) · [iPhone / iPad](#iphone--ipad)
 >
@@ -37,7 +37,7 @@
 | 平台 | 安装包 | 说明 |
 | --- | --- | --- |
 | macOS | `CozyTV.dmg` | 本机签名，未经 Apple 公证；打开镜像后拖入「应用程序」。 |
-| Windows x64 | `CozyTV-Windows-x64.zip` | 便携包，完整解压后运行，保留全部依赖文件和卸载脚本。 |
+| Windows x64 | `CozyTV-Windows-x64.zip` | 便携包，完整解压后运行，保留全部依赖文件、`uninstall.exe` 和 `updater.exe`。 |
 | iPhone / iPad | `CozyTV.ipa` | 未签名真机包，可用 SideInstaller 签名安装，或通过 Xcode 从源码签名。 |
 
 每个安装包都提供同名的 `.sha256` 校验文件。需要校验时，可在下载目录执行：
@@ -122,19 +122,20 @@ Get-FileHash -Algorithm SHA256 .\CozyTV-Windows-x64.zip
    - `CozyTV.exe`
    - `data` 子目录
    - 所有 `.dll` 依赖文件
-   - `uninstall-cozytv.ps1`
+   - `uninstall.exe`
+   - `updater.exe`
 3. 运行 `CozyTV.exe`。如出现 SmartScreen 提示，选择「更多信息 → 仍要运行」。
-4. 更新时退出旧版，将新版 ZIP 解压到新目录运行。本机设置、观看历史和令牌保存在 `%APPDATA%\app.cozytv`，替换程序目录不会丢失这些数据。
-5. 确认新版正常后，可删除旧版程序目录。不要删除新版目录中的依赖文件和 `uninstall-cozytv.ps1`。
+4. 更新时优先在启动后的更新提示中点击 **「立即更新」**：应用会下载新版 Windows 安装包并校验 SHA-256，显示下载、解压进度，然后自动关闭并重启完成替换。更新只替换程序目录，临时下载、备份和旧版残留文件会自动清理；本机设置、观看历史和令牌保存在 `%APPDATA%\app.cozytv\CozyTV`，不会丢失。下载失败、更新包校验失败或程序目录不可写时会给出提示，不会破坏当前版本；需要时也可以点「查看发布页」手动下载新版 ZIP 覆盖更新。
+5. 不要删除程序目录中的依赖文件、`uninstall.exe` 和 `updater.exe`。从较旧版本（尚未包含应用内更新功能）升级到支持该功能的版本时，仍需先手动下载新版 ZIP 解压一次；之后的新版本即可使用应用内一键更新。
 
 #### 卸载 Windows 版
 
-在 CozyTV 内打开右上角「更多 → 卸载 CozyTV…」，确认后应用会启动卸载脚本。脚本会先核验安装目录、数据目录和快捷方式指向，再清理：
+直接双击程序目录中的 `uninstall.exe`，或在 CozyTV 内打开右上角「更多 → 卸载 CozyTV…」。卸载程序会先确认并核验安装目录、数据目录和快捷方式指向，再清理：
 
 - 程序安装目录
-- `%APPDATA%\app.cozytv`（设置、观看历史、搜索历史、网盘令牌）
-- 指向 CozyTV 的桌面快捷方式
-- `%TEMP%\cozytv-*` 临时残留
+- `%APPDATA%\app.cozytv\CozyTV`（设置、观看历史、搜索历史、网盘令牌）
+- 指向 CozyTV 的桌面和开始菜单快捷方式
+- `%TEMP%\cozytv-*` 与 `%TEMP%\cozytv.quark.temp*.lock` 临时残留
 
 卸载前任何一项核验失败都会中止，不会部分删除。卸载会清除本机数据，且无法撤销；需要保留数据时请提前备份。
 
@@ -224,6 +225,12 @@ Get-FileHash -Algorithm SHA256 .\CozyTV-Windows-x64.zip
 - **稍后**：本次先不处理，下次启动仍会提醒。
 - **忽略此版本**：本机不再提示这个版本，记录保存在本地设置中。
 - **查看发布页**：打开 GitHub Release 页面下载安装包；无法打开时会把链接复制到剪贴板。
+
+在发布页或应用更新弹窗中会显示对应平台的更新方法：
+
+- **macOS**：下载 `CozyTV.dmg`，退出 CozyTV 后打开镜像，将应用拖入「应用程序」并选择替换。详见 [macOS 安装指南](#macos)。
+- **Windows x64**：在更新提示中点击「立即更新」可直接在应用内下载、校验并自动重启完成更新；从尚未包含应用内更新功能的旧版首次升级时，下载 `CozyTV-Windows-x64.zip` 完整解压到新目录运行，并保留同目录的 DLL、`data`、`uninstall.exe` 和 `updater.exe`。详见 [Windows x64 安装指南](#windows-x64)。
+- **iPhone / iPad**：下载新版 `CozyTV.ipa`，在 SideInstaller 的「安装 → 自定义 .ipa → 导入 .ipa」选中新版，沿用原 Apple ID、签名团队和默认应用标识点「按原样安装」；不要先卸载旧版，覆盖安装会保留本机设置、观看历史和登录状态。续签只延长签名有效期，不会升级版本。详见 [iPhone / iPad 安装指南](#iphone--ipad)。
 
 离线、限流或解析失败时不会提示，也不会影响正常使用。也可以随时手动前往 [Releases](https://github.com/zhengyuancode/CozyTV/releases/latest) 下载新版。
 
@@ -392,13 +399,13 @@ Get-FileHash -Algorithm SHA256 .\CozyTV-Windows-x64.zip
 - 内容源配置、搜索历史、观看历史、自动维护记录和设置保存在本机。
 - 网盘登录令牌使用系统安全存储保存，不跨设备同步。
 - 应用无自建服务端，不提供云端同步。
-- 启动检查更新只访问 GitHub Releases 公开信息源。
+- 启动检查更新只访问 GitHub Releases 公开信息源；Windows 应用内更新还会从同一 Release 下载对应的 ZIP 与 `.sha256` 校验文件。
 
 ### 卸载与清理
 
-- **macOS**：退出应用后将 `/Applications/CozyTV.app` 移到废纸篓。应用数据位于系统沙盒容器中，如需彻底清理可在确认不需要历史与登录状态后手动移除对应容器数据。
-- **Windows**：使用应用内「更多 → 卸载 CozyTV…」，会同时删除程序目录和 `%APPDATA%\app.cozytv` 中的本机数据。
-- **iPhone / iPad**：在设备上长按删除 CozyTV。日常更新和续签不需要重新配对；换设备或重置后需要重新用电脑生成配对文件，并在 SideInstaller 中导入。
+- **macOS**：删除应用本体不会清理数据，需要先在应用内使用「更多 → 清除本机数据…」并等待应用退出，再将 `/Applications/CozyTV.app` 移到废纸篓；否则沙盒容器 `~/Library/Containers/app.cozytv.cozytv` 和登录钥匙串中的安全存储条目会保留，需要另行手动清理。
+- **Windows**：双击程序目录中的 `uninstall.exe` 即可完成程序和本机数据、快捷方式、临时残留的清理，无需命令行；也可使用应用内「更多 → 卸载 CozyTV…」。如果安装在受保护位置，按提示右键选择「以管理员身份运行」。
+- **iPhone / iPad**：系统长按删除应用时只会移除应用和容器偏好数据，不会删除 Keychain 中的条目；需要清空本机数据与安全存储令牌时，必须先在应用内使用「更多 → 清除本机数据…」并等待应用退出，再长按删除 CozyTV。日常更新和续签不需要重新配对，换设备或重置后需要重新用电脑生成配对文件，并在 SideInstaller 中导入。
 
 卸载前请确认不再需要本机历史、设置和网盘登录状态。
 
@@ -439,14 +446,19 @@ Get-FileHash -Algorithm SHA256 .\CozyTV-Windows-x64.zip
 
 - 点击「更多信息 → 仍要运行」。确认压缩包来自本项目 Releases 并已核对 SHA-256。
 
-**启动报缺少 DLL、脚本或 data？**
+**启动报缺少 DLL 或 data？**
 
-- 重新完整解压整个 ZIP，不要把 `CozyTV.exe` 单独复制到其他目录。运行时保留所有 DLL、`data` 子目录和 `uninstall-cozytv.ps1`。
+- 重新完整解压整个 ZIP，不要把 `CozyTV.exe` 单独复制到其他目录。运行时保留所有 DLL、`data` 子目录、`uninstall.exe` 和 `updater.exe`。
+
+**点击「立即更新」失败或提示程序目录不可写？**
+
+- 确认程序放在当前用户有写入权限的文件夹，且 `CozyTV.exe`、`data`、`uninstall.exe`、`updater.exe` 和全部 DLL 都在同一目录。不要只把 `CozyTV.exe` 单独复制出来运行。
+- 下载中断或校验失败时可在弹窗中重试，或点「查看发布页」手动下载新版 ZIP 覆盖解压；用户数据不会丢失。更新失败时旧版本会自动保留或恢复。
 
 **卸载没有执行或提示无法启动？**
 
-- 确认安装目录完整，手动关闭应用后重新从「更多 → 卸载 CozyTV…」操作。
-- 若仍失败，可按提示手动删除安装目录与 `%APPDATA%\app.cozytv`。
+- 确认安装目录完整，手动关闭应用后重新双击 `uninstall.exe`，或从「更多 → 卸载 CozyTV…」操作。
+- 若仍失败，可按提示手动删除安装目录与 `%APPDATA%\app.cozytv\CozyTV`。
 
 ### iPhone / iPad
 

@@ -100,6 +100,23 @@ void main() {
     expect(quarkMediaExpired('接口代码 1412'), isFalse);
   });
 
+  testWidgets('ad discontinuity seeks just past the frozen programme time', (
+    tester,
+  ) async {
+    final backend = _Backend();
+    backend.duration(const Duration(seconds: 1000));
+    final failures = <String>[];
+    final player = CozyPlayer(platformPlayer: backend, onFailure: failures.add);
+    addTearDown(player.dispose);
+    backend.position(const Duration(seconds: 388));
+    await tester.pump();
+    expect(player.programmePosition, const Duration(seconds: 388));
+    backend.position(const Duration(seconds: 1));
+    await tester.pump();
+    expect(backend.calls, [const Duration(seconds: 389)]);
+    expect(failures, isEmpty);
+  });
+
   testWidgets(
     'moving the mouse reveals a draggable slider on a fullscreen route without Scaffold',
     (tester) async {
