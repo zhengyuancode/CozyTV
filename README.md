@@ -10,14 +10,44 @@
   <p>
     <a href="https://github.com/zhengyuancode/CozyTV/releases/latest"><b>下载最新版</b></a> ·
     <a href="USER_GUIDE.md"><b>安装使用手册</b></a> ·
-    <a href="#平台安装">平台安装</a> ·
+    <a href="#选择你的平台">选择平台</a> ·
     <a href="#常见问题">常见问题</a>
   </p>
 </div>
 
 CozyTV 是独立研发、基于 Flutter 构建的跨平台视频播放器。macOS、iPhone / iPad 和 Windows 共用同一套客户端，内容发现、全源搜索、播放、弹幕和双人观看都在本机完成。
 
-当前源码版本：**v0.1.11（Build 67）**。使用「一起看」时，建议双方安装相同构建版本。
+当前版本：**v0.1.11（Build 67）**。使用「一起看」时，建议双方安装相同构建版本。
+
+## 选择你的平台
+
+不同平台的安装方式不同。请先选择你的设备，然后只查看对应的安装指南；详细步骤、更新和排障都在 [CozyTV 安装使用手册](USER_GUIDE.md) 中。
+
+| 平台 | 安装包 | 安装方式 | 查看指南 |
+| --- | --- | --- | --- |
+| **macOS** | [`CozyTV.dmg`](https://github.com/zhengyuancode/CozyTV/releases/latest) | 打开镜像，将应用拖入「应用程序」。本机签名，未经 Apple 公证。 | [macOS 安装指南](USER_GUIDE.md#macos) |
+| **Windows x64** | [`CozyTV-Windows-x64.zip`](https://github.com/zhengyuancode/CozyTV/releases/latest) | 完整解压到新目录后运行 `CozyTV.exe`，保留依赖文件和卸载脚本。 | [Windows x64 安装指南](USER_GUIDE.md#windows-x64) |
+| **iPhone / iPad** | [`CozyTV.ipa`](https://github.com/zhengyuancode/CozyTV/releases/latest) | 未签名真机包，由 SideInstaller 使用 Apple ID 在本机签名安装。 | [iPhone / iPad 安装指南](USER_GUIDE.md#iphone--ipad) |
+
+> **iPhone / iPad 首次安装**需要配置 SideInstaller、配对文件和 WireGuard Loopback。已经配置好的用户可以直接按指南安装、覆盖更新或续签。
+
+Release 页面为每个安装包提供同名的 `.sha256` 校验文件。需要校验时，可在下载目录执行：
+
+```sh
+# macOS
+shasum -a 256 CozyTV.dmg
+
+# Windows PowerShell
+Get-FileHash -Algorithm SHA256 .\CozyTV-Windows-x64.zip
+```
+
+## 快速开始
+
+1. 在 [Releases](https://github.com/zhengyuancode/CozyTV/releases/latest) 下载与你设备对应的安装包。
+2. 按上方「选择你的平台」进入对应指南，完成安装或签名。
+3. 打开 CozyTV，进入「源管理 → 发现并导入可用源」，然后回到首页或搜索片名开始播放。
+
+更多内容源、弹幕、网盘账号、观看历史和联机玩法见 **[安装使用手册](USER_GUIDE.md)**。
 
 ## 功能亮点
 
@@ -31,59 +61,6 @@ CozyTV 是独立研发、基于 Flutter 构建的跨平台视频播放器。macO
 | 双人一起看 | 通过一次性邀请连接好友，同步播放进度、暂停、倍速、换集和弹幕设置，并提供临时聊天。 |
 | 网盘播放 | 支持内置网盘目录、按需登录、原文件直链与临时转存播放，并在后台清理本机创建的临时副本。 |
 | 应用内更新 | 启动后自动检查 GitHub Releases 新版本，可稍后处理、忽略此版本或前往发布页；Windows 版还提供应用内卸载。 |
-
-## 下载与平台支持
-
-| 平台 | 安装包 | 安装方式 |
-| --- | --- | --- |
-| macOS | [`CozyTV.dmg`](https://github.com/zhengyuancode/CozyTV/releases/latest) | 打开镜像，将应用拖入「应用程序」。本机签名，未经 Apple 公证。 |
-| Windows x64 | [`CozyTV-Windows-x64.zip`](https://github.com/zhengyuancode/CozyTV/releases/latest) | 完整解压到新目录后运行 `CozyTV.exe`，保留依赖文件和 `uninstall-cozytv.ps1`。 |
-| iPhone / iPad | [`CozyTV.ipa`](https://github.com/zhengyuancode/CozyTV/releases/latest) | 未签名真机包。由 SideInstaller 在本机用 Apple ID 签名安装与续签；首次配置需要配对文件和 WireGuard Loopback，也可通过 Xcode 从源码签名。 |
-
-Release 页面为每个安装包提供同名的 `.sha256` 校验文件。完整步骤、常见问题和功能介绍见 **[CozyTV 安装使用手册](USER_GUIDE.md)**。
-
-## 平台安装
-
-### macOS
-
-1. 从 [Releases](https://github.com/zhengyuancode/CozyTV/releases/latest) 下载 `CozyTV.dmg`（可选下载 `.sha256` 校验文件）。
-2. 退出正在运行的旧版，打开镜像，将 `CozyTV` 拖入「应用程序」；已有旧版时选择替换。
-3. 首次启动若提示「无法验证开发者」，前往「系统设置 → 隐私与安全性 → 仍要打开」，或执行：
-
-   ```sh
-   xattr -dr com.apple.quarantine /Applications/CozyTV.app
-   ```
-
-4. 覆盖更新会保留本机设置和观看历史。确认新版本能正常启动后，可删除旧版安装包。
-5. 也可以直接从源码使用 Xcode 运行或正式安装，详细步骤见[手册的 macOS 章节](USER_GUIDE.md#macos)。
-
-### Windows x64
-
-1. 从 [Releases](https://github.com/zhengyuancode/CozyTV/releases/latest) 下载 `CozyTV-Windows-x64.zip`。
-2. **完整解压**到新目录，不要直接在压缩包里双击运行。保留同目录的 DLL、`data` 子目录和 `uninstall-cozytv.ps1`，然后运行 `CozyTV.exe`。
-3. 如果出现 SmartScreen 提示，选择「更多信息 → 仍要运行」。
-4. 更新时退出旧版并解压到新目录；本机设置、历史与令牌保存在 `%APPDATA%\app.cozytv`，不会因为替换程序目录而丢失。
-5. 卸载请使用应用内「更多 → 卸载 CozyTV…」。该操作会删除程序目录和本机数据，无法撤销。
-
-### iPhone / iPad
-
-`CozyTV.ipa` 是未签名真机包，需要由 **SideInstaller** 用你的 Apple ID 在本机签名后安装。首次使用先按[手册的 iPhone / iPad 章节](USER_GUIDE.md#iphone--ipad)完成 SideInstaller、配对文件和 WireGuard Loopback 配置；已配置好的用户可直接按下面步骤安装或升级。
-
-1. 在手机下载 `CozyTV.ipa` 并保存到「文件」，连接 Wi‑Fi 并开启 WireGuard 的 Loopback。
-2. 打开 SideInstaller 的「安装」页，选择「自定义 .ipa」→「导入 .ipa」→ 选中 `CozyTV.ipa`。
-3. 按提示登录 Apple ID 并完成验证；首次出现的「自定义」页面不要修改标识符，直接点「按原样安装」。保持 SideInstaller 在前台，等待本机签名和安装完成。
-4. 在 SideInstaller 的「我的应用」查看剩余签名天数，到期前点「续签」或「全部续签」。续签只延长签名，升级需下载新版 IPA 重新导入并覆盖安装；沿用原 Apple ID、团队和默认标识以保留数据。也可以在 iPhone「快捷指令 → 自动化」中使用 SideInstaller 的 **Refresh All Apps** 操作定时自动续签（需 Wi‑Fi 和 Loopback 开启；只续签不升级）。
-5. 开发者也可以[用 Xcode 从源码安装](apps/cozytv/README.md#安装到自己的-iphone)。
-
-## 快速上手
-
-1. 打开「源管理」，点击「发现并导入可用源」；也可以在高级设置中添加可信的配置地址。部分规则会在本机执行脚本，请只启用可信来源。
-2. 回到首页浏览近期热门，或在搜索框输入片名，分别查看「普通源」和「网盘源」结果。
-3. 进入详情选择线路与剧集；播放页可切换清晰度、打开「弹幕设置」或点击视频区域暂停 / 继续。
-4. 点击首页「观看历史」恢复上次进度；普通源支持「一起看」，网盘线路仅限单人播放。
-5. 启动时如发现新版本，可选择「稍后」「忽略此版本」或「查看发布页」；忽略记录仅保存在本机。
-
-更多内容源、弹幕、网盘账号、观看历史和联机玩法见 **[安装使用手册](USER_GUIDE.md)**。
 
 ## 常见问题
 

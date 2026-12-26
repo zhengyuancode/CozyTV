@@ -4,6 +4,10 @@
 
 当前版本：**v0.1.11（Build 67）**
 
+> **先选择你的平台：** [macOS](#macos) · [Windows x64](#windows-x64) · [iPhone / iPad](#iphone--ipad)
+>
+> 「安装指南」按平台分开，你只需要查看与自己设备对应的一节；「首次启动」之后的内容为各平台通用说明。
+
 > 使用「一起看」时，建议双方安装相同构建版本。密码、Apple ID 验证码等敏感信息请只在你的设备上输入。
 
 ## 目录
@@ -52,7 +56,17 @@ Get-FileHash -Algorithm SHA256 .\CozyTV-Windows-x64.zip
 
 ## 2. 安装指南
 
+> 本节按平台分开。请只查看你的设备对应的小节，不要把不同平台的步骤混在一起。
+
+| 平台 | 推荐安装方式 | 首次是否需要电脑 | 查看步骤 |
+| --- | --- | --- | --- |
+| **macOS** | 打开 DMG，拖入「应用程序」 | 否 | [macOS](#macos) |
+| **Windows x64** | 完整解压 ZIP 后运行 | 否 | [Windows x64](#windows-x64) |
+| **iPhone / iPad** | SideInstaller 本机签名安装 | 通常需要电脑生成配对文件（iOS 27+ 可在设备内配对） | [iPhone / iPad](#iphone--ipad) |
+
 ### macOS
+
+> 本节仅适用于 macOS。如果你使用 Windows 或 iPhone / iPad，请回到[平台导航](#2-安装指南)。
 
 #### 方式一：使用 DMG 安装包（推荐）
 
@@ -97,7 +111,11 @@ Get-FileHash -Algorithm SHA256 .\CozyTV-Windows-x64.zip
 
 更多构建和签名说明见 [BUILDING.md](BUILDING.md#macos)。
 
+---
+
 ### Windows x64
+
+> 本节仅适用于 Windows x64。如果你使用 macOS 或 iPhone / iPad，请回到[平台导航](#2-安装指南)。
 
 1. 从 Releases 下载 `CozyTV-Windows-x64.zip`。
 2. **完整解压**到新的目录，不要在压缩包内直接双击运行。目录中应包含：
@@ -122,7 +140,11 @@ Get-FileHash -Algorithm SHA256 .\CozyTV-Windows-x64.zip
 
 更多说明见 [BUILDING.md](BUILDING.md#windows-x64)。
 
+---
+
 ### iPhone / iPad
+
+> 本节仅适用于 iPhone / iPad。如果你使用 macOS 或 Windows，请回到[平台导航](#2-安装指南)。
 
 #### 方式一：用 SideInstaller 在本机签名安装
 
