@@ -1,13 +1,28 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="CozyTV">
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#1d4ed8"/>
-      <stop offset="0.55" stop-color="#2563eb"/>
-      <stop offset="1" stop-color="#06b6d4"/>
+      <stop offset="0" stop-color="#4f46e5"/>
+      <stop offset="0.52" stop-color="#9333ea"/>
+      <stop offset="1" stop-color="#ec4899"/>
     </linearGradient>
+    <radialGradient id="sheen" cx="0.24" cy="0.14" r="0.82">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.38"/>
+      <stop offset="0.52" stop-color="#ffffff" stop-opacity="0.08"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="screen" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0f172a" stop-opacity="0.82"/>
+      <stop offset="1" stop-color="#312e81" stop-opacity="0.6"/>
+    </linearGradient>
+    <filter id="shadow" x="-30%" y="-30%" width="160%" height="160%">
+      <feDropShadow dx="0" dy="10" stdDeviation="12" flood-color="#1e1b4b" flood-opacity="0.4"/>
+    </filter>
   </defs>
-  <rect width="256" height="256" rx="56" fill="url(#bg)"/>
-  <rect x="44" y="56" width="168" height="120" rx="24" fill="none" stroke="#ffffff" stroke-width="12" opacity="0.96"/>
-  <path d="M108 92 L108 148 L154 120 Z" fill="#ffffff"/>
-  <rect x="84" y="198" width="88" height="12" rx="6" fill="#ffffff" opacity="0.85"/>
+  <rect width="256" height="256" rx="64" fill="url(#bg)"/>
+  <rect width="256" height="256" rx="64" fill="url(#sheen)"/>
+  <g filter="url(#shadow)">
+    <rect x="44" y="60" width="168" height="116" rx="28" fill="url(#screen)" stroke="#ffffff" stroke-opacity="0.92" stroke-width="8"/>
+    <path d="M108 93 L108 143 L152 118 Z" fill="#ffffff"/>
+    <rect x="84" y="196" width="88" height="12" rx="6" fill="#ffffff" fill-opacity="0.92"/>
+  </g>
 </svg>
