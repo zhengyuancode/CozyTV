@@ -34,7 +34,7 @@
 | --- | --- | --- |
 | macOS | `CozyTV.dmg` | 本机签名，未经 Apple 公证；打开镜像后拖入「应用程序」。 |
 | Windows x64 | `CozyTV-Windows-x64.zip` | 便携包，完整解压后运行，保留全部依赖文件和卸载脚本。 |
-| iPhone / iPad | `CozyTV.ipa` | 未签名真机包，需要 SideStore 签名安装，或通过 Xcode 从源码签名。 |
+| iPhone / iPad | `CozyTV.ipa` | 未签名真机包，可用 SideInstaller 签名安装，或通过 Xcode 从源码签名。 |
 
 每个安装包都提供同名的 `.sha256` 校验文件。需要校验时，可在下载目录执行：
 
@@ -124,62 +124,49 @@ Get-FileHash -Algorithm SHA256 .\CozyTV-Windows-x64.zip
 
 ### iPhone / iPad
 
-`CozyTV.ipa` 是未签名真机包，不能直接安装。推荐的既往方案是 **Mac 上的 iloader + iPhone 上的 WireGuard 和 SideStore**。首次安装需要电脑，日常安装 IPA 和续签可以在手机上完成。
+#### 方式一：用 SideInstaller 在本机签名安装
 
-开始前请先确认当前进度和工具版本，尤其要确认所用 SideStore 版本是否兼容 WireGuard。`pairingFile.plist`、密码、验证码和签名私钥都留在本机。
+`CozyTV.ipa` 是未签名真机包。SideInstaller 会在你的 iPhone / iPad 上使用你的 Apple ID 向 Apple 申请开发证书和描述文件，在设备本机完成签名后安装。日常安装、更新和续签不需要电脑；首次配置配对文件和 WireGuard 需要按系统版本准备。以下步骤以 iOS / iPadOS 26.6.2 和 WireGuard 为例，按钮名称以实际版本为准。
 
-#### 两个容易混淆的文件
+**准备 SideInstaller**
 
-| 文件 | 作用 | 来源 |
-| --- | --- | --- |
-| `pairingFile.plist` | 设备配对凭据，让 SideStore 能和这台 iPhone / iPad 的设备服务通信。每台设备都要单独配对。 | 由 Mac 上的 iloader 在配对时生成或写入。 |
-| `SideStore.conf` | WireGuard 隧道配置，让 SideStore 能在手机上连接本机服务。 | 从 SideStore 官方发布下载。 |
+1. 只从官方来源获取 SideInstaller：iOS / iPadOS 27 及以上可按[SideInstaller 官网](https://sideinstaller.net/)的 siboot 方式在手机上安装；iOS 17.4 至 26.x 使用官网的 [Legacy 入口](https://sideinstaller.net/#legacy)。已有能正常打开的 SideInstaller 时跳过此步。
+2. 如果 Legacy 入口提供的证书已失效，可在 Mac 上用 [iloader](https://github.com/nab138/iloader) 的本地 IPA 安装功能安装 [SideInstaller 官方发布的 SideInstaller.ipa](https://github.com/FrizzleM/SideInstaller/releases)。只从官网或官方仓库获取，不要使用 `sideinstaller.com` 等镜像；核实来源后再信任相应开发者。
+3. 连接 Wi-Fi，从 App Store 安装 [WireGuard](https://apps.apple.com/app/id1441195209)。若安装器要求信任开发者，到「设置 → 通用 → VPN 与设备管理」核对对应身份。
+4. 打开 SideInstaller。安装页里的 **Install SideStore** 是安装另一款工具的选项，不是安装 CozyTV 的入口；安装 CozyTV 使用下文「安装」页的「自定义 .ipa」。
 
-两者用途不同，不能互相替代。
+**取得并导入本机配对文件**
 
-#### 安装 SideStore 并完成首次配置
+配对文件让 SideInstaller 能连接这台设备的服务。iOS 27 及以上可在 SideInstaller 内直接与设备配对；iOS 17.4 至 26.x 需要用电脑生成配对文件。在 Mac 用数据线连接并解锁手机，按提示信任电脑，然后任选一种方法：
 
-首次需要电脑和数据线，把 SideStore 本身装到 iPhone，再配好配对文件和 WireGuard 隧道。
+- **已有 iloader**：选中手机 → **Manage Pairing File → Export Pairing File**（部分版本显示 Export），保存到 Mac。文件可能叫 `pairingFile.plist`；iloader 导出的文件同时包含 lockdown 和远程配对记录，iOS 26.4 至 26.x 也能使用。
+- **使用 idevice_pair**：从[官方发布页](https://github.com/jkcoxson/idevice_pair/releases/latest)下载电脑版本，选中手机 → **Remote pairing → Create**，保持手机解锁，完成后点 **Save to file…**。iOS 26.4 至 26.x 通过 Loopback 连接时必须使用包含远程配对记录的文件；仅用旧式 lockdown 配对会在连接建立后被系统断开。
 
-**第一步：用 iloader 把 SideStore 装到手机**
+用 AirDrop 把文件传到对应手机并保存到「文件」。打开 SideInstaller，在「配对文件」卡片点 **Import pairing file**（导入配对文件），已有记录时点 **Replace**（更换）。如果这台设备已经用 SideStore 配置过配对，也可以尝试卡片上的 **Get it from SideStore**（从 SideStore 获取）。每台设备单独生成配对文件；配对文件和签名私钥只保存在自己控制的设备上，不要发给他人。
 
-1. 在 Mac 上打开 **iloader**，用数据线连接并解锁 iPhone。手机弹出「信任此电脑」时点「信任」，输入锁屏密码。回到 iloader，在设备列表里选中这台 iPhone，完成设备配对。
-2. 在 iloader 中选择 **Install SideStore (Stable)**，等待 SideStore 应用安装到手机桌面。这一步负责安装 SideStore 本身；首次安装必须有数据线和 Mac，之后日常续签不需要电脑。
-3. 在手机上按系统提示信任开发者，并开启「开发者模式」（设置 → 隐私与安全性 → 开发者模式，按提示重启确认）。
+**配置 WireGuard Loopback**
 
-**第二步：给 SideStore 写入配对文件并配置隧道**
+1. 在 SideInstaller 打开「设置 → 备用连接」，点 **Share Loopback.conf**（分享 Loopback.conf），选择 WireGuard 并允许添加 VPN 配置。也可以从 [SideInstaller 官方 Loopback 页面](https://sideinstaller.net/loopback) 下载 `Loopback.conf`，在 WireGuard 点「＋ → 从文件或压缩包创建隧道」导入。
+2. 在 WireGuard 打开 **Loopback**，返回 SideInstaller。之前验证过的 `SideStore.conf` 与 `Loopback.conf` 对应同一条隧道，已有可用配置时可以复用。Loopback 只在 Wi‑Fi 下、且 SideInstaller 保持打开时有效；iOS 一次只能开启一个 VPN，切换时会断开当前 VPN。
+3. 按系统要求开启「设置 → 隐私与安全性 → 开发者模式」，按提示重启并确认。iOS 26.x 若看不到该开关，先导入配对文件，再到 SideInstaller 设置点 **Show Developer Mode in Settings**（在设置中显示开发者模式），然后回到系统设置开启。
 
-4. 写入配对文件：
-   - 如果手机已经装好 SideStore，在 iloader 打开 **Manage Pairing File**，点 SideStore 旁边的 **Place**。看到绿色的 `Pairing file placed successfully!` 就说明配对文件已直接写入 SideStore，可跳过手动导出。
-   - 如果手机上的 SideStore 提示手动选择配对文件，在 iloader 中找到 **Export Pairing File**，将文件保存到 Mac（之前这台 Mac 导出的文件名是 `pairingFile.plist`）。用 AirDrop 发到对应的 iPhone，保存到「文件」，再从 SideStore 的配对提示中选取它。
-   - iPhone 和 iPad 各用各自的配对文件；配对文件属于敏感凭据，只在自己的 Mac 和对应设备之间传递。
-5. 获取并导入 `SideStore.conf`：
-   - 先确认所用 SideStore 版本兼容 WireGuard。官方下载地址：<https://github.com/SideStore/SideStore/releases/download/0.3.1/SideStore.conf>。之前这台 Mac 上留过一份副本，路径是 `apps/cozytv/build/ios/ipa/SideStore.conf`；全新克隆后请从官方地址重新下载。
-   - 最方便的方式是用 iPhone 的 Safari 打开链接，下载到「文件」；也可以先在 Mac 下载，再用 AirDrop 发到手机。
-   - 在 iPhone 打开 WireGuard，点「＋」→「从文件或压缩包创建隧道」，选择 `SideStore.conf`，允许添加 VPN 配置，再开启 SideStore 隧道。
-6. 手机连接 Wi‑Fi 并保持对应隧道开启，SideStore 使用和 iloader 相同的 Apple 账号登录。
+**签名并安装 CozyTV**
 
-**第三步：确认 SideStore 已经可用**
+1. 在手机上从 [CozyTV Releases](https://github.com/zhengyuancode/CozyTV/releases/latest) 下载最新版未签名 `CozyTV.ipa`，保存到「文件」。
+2. 打开 SideInstaller 的「安装」页，在顶部应用选择器中选择 **自定义 .ipa**（Custom .ipa），点 **导入 .ipa**（Import .ipa），从「文件」选中 `CozyTV.ipa`。也可以把 IPA 的 https 链接粘贴到下方输入框导入，或在「文件」中长按 IPA → 共享 → SideInstaller；快捷指令里还提供 **Install IPA** / **Install IPA from URL** 操作。
+3. 登录 Apple ID：首次使用时在「设置 → 账户」添加 Apple ID，或在安装流程中按提示登录，输入密码并在设备上完成双重认证验证码。账号密码只保存在本机钥匙串，并仅发送给 Apple 用于登录和签名，不会上传给本项目。可能需要选择签名团队；免费团队签名的应用有效期为 7 天，付费团队最长 1 年。免费 Apple ID 还有这些限制：每台设备最多同时保留 3 个由其签名的应用（含已过期的应用），每周最多注册 10 个 App ID。
+4. 首次安装自定义 IPA 会先显示「自定义」页面：**不要修改「标识符」等选项**，直接点 **按原样安装**（Install as it is）。SideInstaller 签名时会自动在应用标识后追加你的团队标识；保持默认标识才能让后续新版覆盖安装并保留数据，改成其他标识会被系统当成另一个应用。
+5. 如果提示 **A certificate already exists**（错误 7460）：免费 Apple ID 同时只能有一张有效的开发证书。若你在 SideStore 中登录了同一 Apple ID，可优先选 **使用 SideStore 的证书**（Use SideStore's certificate），无需吊销；否则只能吊销已有证书后重试。吊销会让所有使用该证书签名的应用在重新签名前无法打开，请先确认影响范围。
+6. 如出现 App ID 注册确认提示，按提示确认；签名会为应用注册一个 App ID（计入免费账号每周 10 个的额度）。然后点显示为「安装 自定义 .ipa」的按钮。安装流程会依次显示「获取配对文件 → 登录 Apple ID → 使用已导入的 IPA → 为应用签名 → 安装」等步骤；保持 SideInstaller 在前台和 Loopback 开启，直到完成。
+7. 安装完成后打开 CozyTV，核对版本并试播。如果 iOS 提示开发者未受信任，到「设置 → 通用 → VPN 与设备管理」核对并信任对应开发者。
 
-7. 打开 SideStore → My Apps，点 SideStore 右边的剩余天数，先验证能否给它自己成功刷新一次。这是首次配置的验收标准，成功后再安装 CozyTV。
+**更新、续签与卸载**
 
-#### 安装 CozyTV
+- **覆盖更新**：下载新版 `CozyTV.ipa`，再次在 SideInstaller 的「安装 → 自定义 .ipa → 导入 .ipa」选中它，沿用原 Apple ID、签名团队和默认应用标识安装。覆盖安装会替换旧版并保留本机设置、观看历史和登录状态；不要先卸载旧版。更换 Apple 账号或团队会被系统视为不同签名，可能无法覆盖原应用。
+- **续签**：在 SideInstaller 的「我的应用」页查看 CozyTV 的剩余有效天数，到期前点该应用的 **续签**（Refresh），或点 **全部续签**（Refresh all）；快捷指令中对应 **Refresh App** / **Refresh All Apps**。续签只延长签名有效期，不会升级 CozyTV 版本；它使用 SideInstaller 保存的 IPA，若提示 IPA 已不在，需要重新导入。免费账号通常需在 7 天到期前续签；用个人账号安装的 SideInstaller 自身也有有效期，也要及时续签或保持更新，否则它可能无法继续给其他应用续签。
+- **卸载**：在设备上长按删除 CozyTV，或在 SideInstaller 中移除。卸载后再安装需要重新签名；日常安装和更新无需重复生成配对文件，换设备、重置或配对失效时才需要重新配对。
 
-1. 在 iPhone 上从 CozyTV 的 GitHub Releases 下载最新版未签名 `CozyTV.ipa`，保存到「文件」。
-2. 保持 Wi‑Fi 和对应 WireGuard 隧道开启。
-3. 打开 SideStore → **My Apps** →「＋」，从「文件」选择 `CozyTV.ipa`，等待 SideStore 签名并安装完成。
-4. 首次安装后确认 CozyTV 能打开，并在 SideStore 查看剩余签名天数。
-5. 更新时沿用原账号和应用标识，覆盖安装以保留数据。安装失败时先检查隧道、配对、Apple ID 登录和签名问题，不要先卸载旧应用。
-
-#### 续签与升级的区别
-
-- **续签**：SideStore 的 **Refresh All** 或点应用右侧剩余天数，用来延长已安装应用的签名有效期，不会升级应用版本。免费账号通常要在 7 天到期前刷新，SideStore 自己也必须一起续签。
-- **升级 CozyTV**：需要另行下载新版 `CozyTV.ipa`，再通过 SideStore 的「＋」覆盖安装。
-- 平时更新 CozyTV 无需重复配对。
-
-#### 换设备或配对失效
-
-每台新设备都需要重新配对。系统升级、重置或配对失效后，可以回到 Mac：用 iloader 的 **Delete Stored Pairing** 清除失效配对，重新信任设备并确认锁屏密码，再通过 **Manage Pairing File → Place** 写入新配对文件。
+详见 SideInstaller 官方说明：[配对兼容性](https://github.com/FrizzleM/SideInstaller#compatibility)、[Loopback / WireGuard](https://github.com/FrizzleM/SideInstaller#loopback) 和 [签名与常见错误](https://github.com/FrizzleM/SideInstaller#sign-in-stops-at-error--29004)。
 
 #### 方式二：使用 Xcode 安装到自己的 iPhone / iPad
 
@@ -384,7 +371,7 @@ Get-FileHash -Algorithm SHA256 .\CozyTV-Windows-x64.zip
 
 - **macOS**：退出应用后将 `/Applications/CozyTV.app` 移到废纸篓。应用数据位于系统沙盒容器中，如需彻底清理可在确认不需要历史与登录状态后手动移除对应容器数据。
 - **Windows**：使用应用内「更多 → 卸载 CozyTV…」，会同时删除程序目录和 `%APPDATA%\app.cozytv` 中的本机数据。
-- **iPhone / iPad**：长按删除 CozyTV，或在 SideStore 中移除。日常更新和续签不需要重新配对；换设备或重置后需要重新用 iloader 配对。
+- **iPhone / iPad**：在设备上长按删除 CozyTV。日常更新和续签不需要重新配对；换设备或重置后需要重新用电脑生成配对文件，并在 SideInstaller 中导入。
 
 卸载前请确认不再需要本机历史、设置和网盘登录状态。
 
@@ -436,24 +423,29 @@ Get-FileHash -Algorithm SHA256 .\CozyTV-Windows-x64.zip
 
 ### iPhone / iPad
 
-**SideStore 安装或刷新 CozyTV 失败？**
+**SideInstaller 连不上设备？**
 
-按顺序排查：
+- 确认手机连接 Wi‑Fi 并开启 WireGuard 的 Loopback，而且 SideInstaller 保持在前台、安装期间不要切到其他 VPN。若提示其他应用正在响应同一条隧道，请按提示退出该应用后重试。
+- 确认「开发者模式」已开启，并在重启后再次确认。iOS 26.x 看不到开关时，先导入配对文件，再用 SideInstaller 设置的 **Show Developer Mode in Settings** 让开关出现。
+- iOS 26.4 及以上必须使用包含远程配对记录的文件（用 idevice_pair 的 **Remote pairing → Create** 生成，或导出 iloader 配对文件）。若连接刚建立就被系统断开，通常说明用的是旧式 lockdown 配对文件，需要重新生成远程配对文件并在「配对文件」卡片用 **Replace** 更换。
+- 换设备、重置或配对失效时，为当前设备重新生成配对文件并导入；每台设备的配对文件不能混用。
 
-1. **Wi‑Fi 与隧道**：手机是否连接 Wi‑Fi 并开启 WireGuard 中的 SideStore 隧道；`SideStore.conf` 是否来自 SideStore 官方且已导入成功。
-2. **配对文件**：`pairingFile.plist` 是否是为当前这台设备生成的，是否通过 iloader 的 **Manage Pairing File → Place** 写入 SideStore，或已在 SideStore 提示中正确选取。
-3. **Apple ID**：SideStore 是否登录了与 iloader 相同的 Apple 账号；验证码和密码应在设备上自行输入。
-4. **开发者模式与信任**：是否已按系统提示信任开发者并开启开发者模式。
-5. **签名与版本**：签名是否过期、应用标识是否与旧版一致，当前 SideStore 版本是否兼容 WireGuard。已有 CozyTV 时不要先卸载旧版，优先用原签名账号和应用标识覆盖更新。
+**登录 Apple ID 失败？**
 
-**配对失效或换了设备？**
+- 建议使用 SideInstaller 2.7.1 或更新版本，并将 Anisette 服务器保持为 Auto。部分旧版会持续报 **-29004** 或把 **-20970** 显示为“密码错误”。
+- 2.7.1 首次登录可能需要较长时间（平均约 40 秒，最长约 2 分半），等待其完成；若仍失败，检查 Apple ID 邮箱是否输入有误，不要连续快速重试以免账号被暂时锁定。
+- 密码和双重验证码只在你的设备上输入。如果旧版本已无法登录，也无法自行更新，可按官方说明用官网 Legacy 入口或 LiveContainer 等方式先获取新版 SideInstaller。
 
-每台设备需要单独配对。回到 Mac，用 iloader 的 **Delete Stored Pairing** 清除失效配对，重新连接并信任设备，再通过 **Manage Pairing File → Place** 写入新配对。平时更新 CozyTV 无需重复配对。
+**提示证书已存在（错误 7460）？**
 
-**签名到期后打不开？**
+- 免费 Apple ID 同时只能有一张有效的开发证书。若 SideStore 已用同一 Apple ID 登录，优先在弹窗中选择 **使用 SideStore 的证书**（Use SideStore's certificate），两个工具可共用证书，无需吊销。
+- 否则只能吊销已有证书后重试。吊销后，所有使用该证书签名的应用在重新签名前都会无法打开（包括其他设备上的应用），请先确认影响范围。也可以导入自己购买的开发证书（付费开发者证书或企业证书）来签名。
 
-- 需要打开 SideStore 刷新签名，而不是只重新下载 IPA。免费账号通常要在 7 天到期前刷新，SideStore 自己也要一起续签。
-- Refresh All 只延长签名有效期；升级 CozyTV 仍需另行下载新版 IPA 并覆盖安装。
+**提示 App ID 用完、应用数量到上限或安装失败？**
+
+- 免费 Apple ID 每台设备最多保留 3 个由其签名的应用（含已过期的应用），每周最多注册 10 个 App ID（每个占用 7 天）；超出时需删除不用的应用或等待额度释放。付费团队没有 7 天有效期限制（最长 1 年）和免费账号的 App ID 限制。
+- 签名失败时检查所选团队、应用标识和剩余名额。重试或升级时沿用原 Apple ID、团队和默认标识，不要修改「标识符」；已有 CozyTV 时不要先卸载，覆盖安装才能保留观看历史和设置。
+- 签名到期或应用提示未受信任时，在「我的应用」续签，或到「设置 → 通用 → VPN 与设备管理」核对并信任对应开发者；续签只延长有效期，不会升级 CozyTV 版本。
 
 ---
 
