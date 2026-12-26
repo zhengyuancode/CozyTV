@@ -63,7 +63,7 @@ jobs:
           $env:APPDATA = $appData
           & (Join-Path $install 'uninstall.exe') --silent --install-dir $install
           $deadline = (Get-Date).AddSeconds(30)
-          while ((Test-Path $install -or Test-Path (Join-Path $appData 'app.cozytv')) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 250 }
+          while (((Test-Path $install) -or (Test-Path (Join-Path $appData 'app.cozytv'))) -and ((Get-Date) -lt $deadline)) { Start-Sleep -Milliseconds 250 }
           if (Test-Path $install) { throw 'install directory was not removed' }
           if (Test-Path (Join-Path $appData 'app.cozytv')) { throw 'app data was not removed' }
       - name: Smoke test Windows updater
