@@ -607,6 +607,12 @@ bool ValidateInstall(const std::wstring& installDir) {
   return HasProductName(JoinPath(installDir, kCozyExecutable), L"CozyTV");
 }
 
+void RefreshShellIcon(const std::wstring& installDir) {
+  const std::wstring exe = JoinPath(installDir, kCozyExecutable);
+  SHChangeNotify(SHCNE_UPDATEITEM, SHCNF_PATHW, exe.c_str(), nullptr);
+  SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
+}
+
 bool LaunchInstalledApp(const std::wstring& installDir) {
   const std::wstring exe = JoinPath(installDir, kCozyExecutable);
   if (!IsFile(exe)) return false;
@@ -734,6 +740,7 @@ int RunWorker(const Options& options) {
     ScheduleSelfDelete(selfPath);
     return 1;
   }
+  RefreshShellIcon(installDir);
   if (!RemoveTree(jobDir)) {
     WriteLog(L"临时更新目录未能完全清理：" + jobDir);
   }

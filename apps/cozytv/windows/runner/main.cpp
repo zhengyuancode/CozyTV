@@ -1,9 +1,23 @@
 #include <flutter/dart_project.h>
 #include <flutter/flutter_view_controller.h>
+#include <shellapi.h>
+#include <shlobj.h>
 #include <windows.h>
 
 #include "flutter_window.h"
 #include "utils.h"
+
+namespace {
+
+void RefreshShellIconForExecutable() {
+  wchar_t path[MAX_PATH];
+  const DWORD length = ::GetModuleFileNameW(nullptr, path, MAX_PATH);
+  if (length > 0 && length < MAX_PATH) {
+    ::SHChangeNotify(SHCNE_UPDATEITEM, SHCNF_PATHW, path, nullptr);
+  }
+}
+
+}  // namespace
 
 int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
                       _In_ wchar_t *command_line, _In_ int show_command) {
@@ -16,6 +30,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   // Initialize COM, so that it is available for use in the library and/or
   // plugins.
   ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+  RefreshShellIconForExecutable();
 
   flutter::DartProject project(L"data");
 
