@@ -1,6 +1,6 @@
 # CozyTV 跨平台客户端
 
-使用前请阅读[项目免责声明](../../README.md#免责声明)。
+使用前请阅读[项目免责声明](../../README.md#免责声明)和[CozyTV 安装使用手册](../../USER_GUIDE.md)。
 
 CozyTV 是独立研发的播放器，使用 Flutter 构建界面，Dart 处理内容源、播放控制和双人房间，media_kit 负责媒体播放。macOS、iOS 和 Windows 共用同一套客户端代码。
 
