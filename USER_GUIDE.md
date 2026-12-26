@@ -137,21 +137,31 @@ Get-FileHash -Algorithm SHA256 .\CozyTV-Windows-x64.zip
 
 两者用途不同，不能互相替代。
 
-#### 首次配置 SideStore
+#### 安装 SideStore 并完成首次配置
 
-1. 在 Mac 上打开 **iloader**，用数据线连接并解锁 iPhone。手机弹出「信任此电脑」时点「信任」，输入锁屏密码。回到 iloader，在设备列表里选中这台 iPhone，完成配对。
-2. 在 iloader 中选择 **Install SideStore (Stable)** 安装 SideStore。
-3. 写入配对文件：
+首次需要电脑和数据线，把 SideStore 本身装到 iPhone，再配好配对文件和 WireGuard 隧道。
+
+**第一步：用 iloader 把 SideStore 装到手机**
+
+1. 在 Mac 上打开 **iloader**，用数据线连接并解锁 iPhone。手机弹出「信任此电脑」时点「信任」，输入锁屏密码。回到 iloader，在设备列表里选中这台 iPhone，完成设备配对。
+2. 在 iloader 中选择 **Install SideStore (Stable)**，等待 SideStore 应用安装到手机桌面。这一步负责安装 SideStore 本身；首次安装必须有数据线和 Mac，之后日常续签不需要电脑。
+3. 在手机上按系统提示信任开发者，并开启「开发者模式」（设置 → 隐私与安全性 → 开发者模式，按提示重启确认）。
+
+**第二步：给 SideStore 写入配对文件并配置隧道**
+
+4. 写入配对文件：
    - 如果手机已经装好 SideStore，在 iloader 打开 **Manage Pairing File**，点 SideStore 旁边的 **Place**。看到绿色的 `Pairing file placed successfully!` 就说明配对文件已直接写入 SideStore，可跳过手动导出。
    - 如果手机上的 SideStore 提示手动选择配对文件，在 iloader 中找到 **Export Pairing File**，将文件保存到 Mac（之前这台 Mac 导出的文件名是 `pairingFile.plist`）。用 AirDrop 发到对应的 iPhone，保存到「文件」，再从 SideStore 的配对提示中选取它。
    - iPhone 和 iPad 各用各自的配对文件；配对文件属于敏感凭据，只在自己的 Mac 和对应设备之间传递。
-4. 在手机上按系统提示信任开发者，并开启「开发者模式」（设置 → 隐私与安全性 → 开发者模式，按提示重启确认）。
 5. 获取并导入 `SideStore.conf`：
    - 先确认所用 SideStore 版本兼容 WireGuard。官方下载地址：<https://github.com/SideStore/SideStore/releases/download/0.3.1/SideStore.conf>。之前这台 Mac 上留过一份副本，路径是 `apps/cozytv/build/ios/ipa/SideStore.conf`；全新克隆后请从官方地址重新下载。
    - 最方便的方式是用 iPhone 的 Safari 打开链接，下载到「文件」；也可以先在 Mac 下载，再用 AirDrop 发到手机。
    - 在 iPhone 打开 WireGuard，点「＋」→「从文件或压缩包创建隧道」，选择 `SideStore.conf`，允许添加 VPN 配置，再开启 SideStore 隧道。
 6. 手机连接 Wi‑Fi 并保持对应隧道开启，SideStore 使用和 iloader 相同的 Apple 账号登录。
-7. **首次配置验收标准**：打开 SideStore → My Apps，点 SideStore 右边的剩余天数，先验证能否给它自己成功刷新一次。成功后再安装 CozyTV。
+
+**第三步：确认 SideStore 已经可用**
+
+7. 打开 SideStore → My Apps，点 SideStore 右边的剩余天数，先验证能否给它自己成功刷新一次。这是首次配置的验收标准，成功后再安装 CozyTV。
 
 #### 安装 CozyTV
 
