@@ -95,9 +95,20 @@ jobs:
           Set-Content -Path (Join-Path $data 'shared_preferences.json') -Value '{}'
           $previousAppData = $env:APPDATA
           $env:APPDATA = $appData
+          $updateLog = Join-Path ([System.IO.Path]::GetTempPath()) 'cozytv-update.log'
+          Remove-Item -Force $updateLog -ErrorAction SilentlyContinue
           try {
             $process = Start-Process -FilePath $runner -ArgumentList @('--apply-update','--wait','--no-relaunch','--silent','--install-dir',$install,'--staging',$staging,'--version',$version) -Wait -PassThru
-            if ($process.ExitCode -ne 0) { throw "updater failed with exit code $($process.ExitCode)" }
+            if ($process.ExitCode -ne 0) {
+              Write-Host "updater temp: TMP=$env:TMP TEMP=$env:TEMP GetTempPath=$([System.IO.Path]::GetTempPath())"
+              if (Test-Path $updateLog) {
+                Write-Host '--- updater log ---'
+                Get-Content $updateLog -Encoding UTF8 | ForEach-Object { Write-Host $_ }
+              } else {
+                Write-Host "updater log missing: $updateLog"
+              }
+              throw "updater failed with exit code $($process.ExitCode)"
+            }
             if (Test-Path $job) { throw 'update job directory was not removed' }
             if (Test-Path (Join-Path $install 'old-stale.txt')) { throw 'stale file was not removed' }
             $marker = Get-Content (Join-Path $install 'data\new-marker.txt') -ErrorAction Stop
