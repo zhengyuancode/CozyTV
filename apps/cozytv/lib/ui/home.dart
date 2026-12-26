@@ -1206,7 +1206,6 @@ class _CozyHomeState extends State<CozyHome> {
       appBar: AppBar(
         title: const Text('CozyTV'),
         actions: [
-          RoomButton(lookup: _roomLookup),
           IconButton(
             tooltip: '观看历史',
             onPressed: _restoring ? null : _watchHistory,
