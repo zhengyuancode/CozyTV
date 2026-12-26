@@ -72,7 +72,7 @@ Compress-Archive -Path "$release/*" -DestinationPath $zip -Force
 Get-FileHash -Algorithm SHA256 $zip
 ```
 
-解压到新目录后运行 `CozyTV.exe`，保留同目录的 DLL 和 `data` 子目录。发行目录同时包含可双击的 `uninstall.exe`：应用内「更多 → 卸载 CozyTV」也会启动它。卸载程序会删除安装目录、`%APPDATA%\app.cozytv\CozyTV`（设置、历史与令牌）、指向安装目录的桌面和开始菜单快捷方式，以及 `%TEMP%` 中 `cozytv-*` 与 `cozytv.quark.temp*.lock` 残留。发行目录还包含应用内更新辅助程序 `updater.exe`：应用下载并校验 `CozyTV-Windows-x64.zip` 及同名 `.sha256` 后交给它，在应用退出后替换程序文件、清理旧版残留与临时目录并重新启动。CI 的 Windows 冒烟测试会验证更新替换、残留清理、数据保留和版本不匹配拒绝。[Flutter Windows 分发说明](https://docs.flutter.dev/deployment/windows)
+解压到新目录后运行 `CozyTV.exe`，保留同目录的 DLL 和 `data` 子目录。Windows 构建在 CMake 配置阶段从 `iroh_dart` 官方 Release 下载 `irohdart_ffi.dll` 并核验 SHA-256，随发行包放在 `CozyTV.exe` 同目录，用于「一起看」的 QUIC 公共中继自动连接；CI 会冒烟验证该 DLL 的哈希、加载和 ABI 版本。发行目录同时包含可双击的 `uninstall.exe`：应用内「更多 → 卸载 CozyTV」也会启动它。卸载程序会删除安装目录、`%APPDATA%\app.cozytv\CozyTV`（设置、历史与令牌）、指向安装目录的桌面和开始菜单快捷方式，以及 `%TEMP%` 中 `cozytv-*` 与 `cozytv.quark.temp*.lock` 残留。发行目录还包含应用内更新辅助程序 `updater.exe`：应用下载并校验 `CozyTV-Windows-x64.zip` 及同名 `.sha256` 后交给它，在应用退出后替换程序文件、清理旧版残留与临时目录并重新启动。CI 的 Windows 冒烟测试会验证更新替换、残留清理、数据保留和版本不匹配拒绝。[Flutter Windows 分发说明](https://docs.flutter.dev/deployment/windows)
 
 ## 提交与发布
 
