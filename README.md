@@ -72,7 +72,7 @@ Release 页面为每个安装包提供同名的 `.sha256` 校验文件。完整�
 1. 在手机下载 `CozyTV.ipa` 并保存到「文件」，连接 Wi‑Fi 并开启 WireGuard 的 Loopback。
 2. 打开 SideInstaller 的「安装」页，选择「自定义 .ipa」→「导入 .ipa」→ 选中 `CozyTV.ipa`。
 3. 按提示登录 Apple ID 并完成验证；首次出现的「自定义」页面不要修改标识符，直接点「按原样安装」。保持 SideInstaller 在前台，等待本机签名和安装完成。
-4. 在 SideInstaller 的「我的应用」查看剩余签名天数，到期前点「续签」或「全部续签」。续签只延长签名，升级需下载新版 IPA 重新导入并覆盖安装；沿用原 Apple ID、团队和默认标识以保留数据。
+4. 在 SideInstaller 的「我的应用」查看剩余签名天数，到期前点「续签」或「全部续签」。续签只延长签名，升级需下载新版 IPA 重新导入并覆盖安装；沿用原 Apple ID、团队和默认标识以保留数据。也可以在 iPhone「快捷指令 → 自动化」中使用 SideInstaller 的 **Refresh All Apps** 操作定时自动续签（需 Wi‑Fi 和 Loopback 开启；只续签不升级）。
 5. 开发者也可以[用 Xcode 从源码安装](apps/cozytv/README.md#安装到自己的-iphone)。
 
 ## 快速上手

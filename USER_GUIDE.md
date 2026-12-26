@@ -164,6 +164,7 @@ Get-FileHash -Algorithm SHA256 .\CozyTV-Windows-x64.zip
 
 - **覆盖更新**：下载新版 `CozyTV.ipa`，再次在 SideInstaller 的「安装 → 自定义 .ipa → 导入 .ipa」选中它，沿用原 Apple ID、签名团队和默认应用标识安装。覆盖安装会替换旧版并保留本机设置、观看历史和登录状态；不要先卸载旧版。更换 Apple 账号或团队会被系统视为不同签名，可能无法覆盖原应用。
 - **续签**：在 SideInstaller 的「我的应用」页查看 CozyTV 的剩余有效天数，到期前点该应用的 **续签**（Refresh），或点 **全部续签**（Refresh all）；快捷指令中对应 **Refresh App** / **Refresh All Apps**。续签只延长签名有效期，不会升级 CozyTV 版本；它使用 SideInstaller 保存的 IPA，若提示 IPA 已不在，需要重新导入。免费账号通常需在 7 天到期前续签；用个人账号安装的 SideInstaller 自身也有有效期，也要及时续签或保持更新，否则它可能无法继续给其他应用续签。
+- **用快捷指令自动续签（可选）**：SideInstaller 把续签做成了「快捷指令」操作，操作名是英文的 **Refresh App**（续签指定应用）和 **Refresh All Apps**（续签全部应用）。可以在 iPhone 的「快捷指令 → 自动化」中新建个人自动化，选择一个时间触发器（例如每天或每 3 天），添加操作并搜索 **Refresh All Apps**，关闭「运行前询问」后保存。运行前确保手机已连接 Wi‑Fi、WireGuard 的 Loopback 已开启，并且 SideInstaller 已登录 Apple ID；首次运行或需要验证时，SideInstaller 可能跳到前台要求完成登录或双重认证。自动续签只延长签名，不会升级 CozyTV；免费账号建议至少每 3 天自动续签一次，避免 7 天到期。
 - **卸载**：在设备上长按删除 CozyTV，或在 SideInstaller 中移除。卸载后再安装需要重新签名；日常安装和更新无需重复生成配对文件，换设备、重置或配对失效时才需要重新配对。
 
 详见 SideInstaller 官方说明：[配对兼容性](https://github.com/FrizzleM/SideInstaller#compatibility)、[Loopback / WireGuard](https://github.com/FrizzleM/SideInstaller#loopback) 和 [签名与常见错误](https://github.com/FrizzleM/SideInstaller#sign-in-stops-at-error--29004)。
