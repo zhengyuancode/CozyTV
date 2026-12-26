@@ -38,7 +38,7 @@ CozyTV 是独立研发、基于 Flutter 构建的跨平台视频播放器。macO
 | --- | --- | --- |
 | macOS | [`CozyTV.dmg`](https://github.com/zhengyuancode/CozyTV/releases/latest) | 打开镜像，将应用拖入「应用程序」。本机签名，未经 Apple 公证。 |
 | Windows x64 | [`CozyTV-Windows-x64.zip`](https://github.com/zhengyuancode/CozyTV/releases/latest) | 完整解压到新目录后运行 `CozyTV.exe`，保留依赖文件和 `uninstall-cozytv.ps1`。 |
-| iPhone / iPad | [`CozyTV.ipa`](https://github.com/zhengyuancode/CozyTV/releases/latest) | 未签名真机包，需要 SideStore 签名安装，或通过 Xcode 从源码签名运行。 |
+| iPhone / iPad | [`CozyTV.ipa`](https://github.com/zhengyuancode/CozyTV/releases/latest) | 未签名真机包。首次用 Mac 的 iloader 配置 SideStore，之后在手机用 SideStore 签名安装与续签，或通过 Xcode 从源码签名运行。 |
 
 Release 页面为每个安装包提供同名的 `.sha256` 校验文件。完整步骤、常见问题和功能介绍见 **[CozyTV 安装使用手册](USER_GUIDE.md)**。
 
@@ -67,16 +67,18 @@ Release 页面为每个安装包提供同名的 `.sha256` 校验文件。完整�
 
 ### iPhone / iPad
 
-`CozyTV.ipa` 是未签名真机包，直接点击无法安装。推荐通过 **SideInstaller + WireGuard 安装 SideStore**，再由 SideStore 完成签名、安装和续签。
+`CozyTV.ipa` 是未签名真机包，直接点击无法安装。推荐方案是 **Mac 上的 iloader + iPhone 上的 WireGuard 和 SideStore**：首次配置需要电脑，日常安装 IPA 和续签可以在手机上完成。
 
-1. 下载 `CozyTV.ipa`，保存到 iPhone 的「文件」。
-2. 已有可正常刷新的 SideStore 时跳到第 4 步；只有 WireGuard 时，先按 SideInstaller 官方说明安装 SideInstaller。
-3. 在 SideInstaller 中选择 Install SideStore。WireGuard 方案需从 SideInstaller 的 Turn on Loopback 页面把 `Loopback.conf` 分享给 WireGuard，开启对应隧道后返回 SideInstaller，并按提示完成设备配对和 Apple ID 验证。安装完成后，按 SideStore 首次启动提示完成配置，并确认所用 SideStore 版本支持 WireGuard。
-4. 保持 Wi‑Fi 和对应 WireGuard 隧道开启。在 SideStore 的 My Apps 点「＋」，从「文件」选择 `CozyTV.ipa`，等待签名和安装完成。
-5. 首次安装后确认 CozyTV 能打开，并在 SideStore 查看剩余签名天数；到期前通过 SideStore 刷新。已有 CozyTV 时，优先使用原签名账号和应用标识覆盖更新，安装失败先排查隧道、配对、Apple ID 登录和签名问题，不要先卸载旧应用。
-6. 如果你已配置 Xcode 和个人开发者签名，也可以打开 `apps/cozytv/ios/Runner.xcworkspace` 直接构建到自己的设备，见[手册的 iPhone / iPad 章节](USER_GUIDE.md#iphone--ipad)。
+1. 从 [Releases](https://github.com/zhengyuancode/CozyTV/releases/latest) 下载 `CozyTV.ipa`，保存到 iPhone 的「文件」。
+2. 如果这台 iPhone 上的 SideStore 已经完成首次配置（能在 My Apps 给 SideStore 自己刷新一次），直接跳到第 4 步。
+3. 首次配置 SideStore：用数据线把 iPhone 连到 Mac，解锁并点「信任此电脑」，在 Mac 的 iloader 中选择 **Install SideStore (Stable)**。随后在 iloader 里选中对应设备，进入 **Manage Pairing File**，点 SideStore 旁的 **Place** 写入配对文件；若旧版 SideStore 要求手动选择文件，则在 iloader 导出 `pairingFile.plist`，用 AirDrop 发到手机「文件」后在 SideStore 提示中选取。接着在手机上按提示信任开发者并开启「开发者模式」。
+4. 在 iPhone 打开 WireGuard，点「＋ → 从文件或压缩包创建隧道」，选择 SideStore 官方的 `SideStore.conf`（[下载地址](https://github.com/SideStore/SideStore/releases/download/0.3.1/SideStore.conf)），允许添加 VPN 配置并开启 SideStore 隧道。连接 Wi‑Fi，SideStore 使用与 iloader 相同的 Apple 账号登录，并在 **My Apps** 里先验证能给 SideStore 自己成功刷新一次。
+5. 保持 Wi‑Fi 和隧道开启。在 SideStore 的 **My Apps** 点「＋」，选择 `CozyTV.ipa`，等待签名和安装完成；首次安装后确认能打开并查看剩余签名天数。
+6. 升级 CozyTV 时另行下载新版 IPA，沿用原账号和应用标识覆盖安装以保留数据。**Refresh All** 只延长已安装应用的签名有效期，不会升级版本；免费账号通常需在 7 天到期前刷新，SideStore 自己也要一起续签。
+7. `pairingFile.plist` 是每台设备的配对凭据，`SideStore.conf` 是 WireGuard 隧道配置，两者不能互相替代。换设备或配对失效时用 iloader 的 **Delete Stored Pairing** 清除旧配对并重新 **Place**；平时更新 CozyTV 无需重复配对。详见[手册的 iPhone / iPad 章节](USER_GUIDE.md#iphone--ipad)。
+8. 如果你已配置 Xcode 和个人开发者签名，也可以打开 `apps/cozytv/ios/Runner.xcworkspace` 直接构建到自己的设备。
 
-> 密码和验证码应在设备上自行输入。SideInstaller 负责首次安装 SideStore，SideStore 负责 CozyTV 的安装与后续续签。
+> `pairingFile.plist`、密码、验证码和签名私钥都留在本机。SideStore 使用与 iloader 相同的 Apple 账号登录。
 
 ## 快速上手
 
@@ -111,7 +113,7 @@ Release 页面为每个安装包提供同名的 `.sha256` 校验文件。完整�
 <details>
 <summary><b>iPhone 安装 CozyTV 失败？</b></summary>
 
-先确认 WireGuard 隧道已开启、SideStore 配对与 Apple ID 登录正常，并确认 SideStore 版本支持 WireGuard。已有旧版时不要先卸载，优先用原签名账号和应用标识覆盖更新。
+先确认 WireGuard 隧道已开启、`SideStore.conf` 已正确导入、配对文件 `pairingFile.plist` 有效且 SideStore 与 iloader 使用同一 Apple 账号，并确认 SideStore 版本兼容 WireGuard。已有旧版时不要先卸载，优先用原签名账号和应用标识覆盖更新。
 </details>
 
 <details>
