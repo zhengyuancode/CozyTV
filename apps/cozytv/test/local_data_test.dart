@@ -30,4 +30,17 @@ void main() {
     expect(prefs.getKeys(), isEmpty);
     expect(deleted, ['cozytv.quark.session', 'cozytv.drive.uc.abc.mount']);
   });
+
+  test('failed secret deletion keeps preferences intact', () async {
+    SharedPreferences.setMockInitialValues({'cozytv.sources': '[]'});
+    await expectLater(
+      clearCozyLocalData(
+        readSecrets: () async => {'cozytv.quark.session': 'token'},
+        deleteSecret: (_) async => throw StateError('keychain failed'),
+      ),
+      throwsStateError,
+    );
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getString('cozytv.sources'), '[]');
+  });
 }

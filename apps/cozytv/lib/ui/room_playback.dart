@@ -131,7 +131,7 @@ class RoomPlayback implements RoomSyncHost {
     _changed();
   }
 
-  void unfollow({bool mismatch = false}) {
+  void unfollow({bool mismatch = false, bool unavailable = false}) {
     if (!following) return;
     if (room.viewer == this) room.viewer = null;
     _following = null;
@@ -143,7 +143,7 @@ class RoomPlayback implements RoomSyncHost {
     if (!_disposed && rate != null && rate != player.state.rate) {
       unawaited(player.setRate(rate).catchError((Object _) {}));
     }
-    room.report(false, false, mismatch: mismatch);
+    room.report(false, false, mismatch: mismatch, unavailable: unavailable);
   }
 
   bool get hosting => room.isBroadcaster(this);
@@ -255,6 +255,13 @@ class RoomPlayback implements RoomSyncHost {
       return;
     }
     if (room.host && !room.isBroadcaster(this)) return;
+    if (!room.host && room.hostSelecting) {
+      if (following) {
+        unfollow();
+        unawaited(player.pause().catchError((Object _) {}));
+      }
+      return;
+    }
     _ticker ??= Timer.periodic(
       const Duration(milliseconds: 500),
       (_) => _playerChanged(),
@@ -429,7 +436,7 @@ class RoomPlayback implements RoomSyncHost {
         await player.platform!.play();
       }
     } catch (_) {
-      if (!_disposed) unfollow();
+      if (!_disposed) unfollow(unavailable: true);
     } finally {
       _busy = false;
       // Consume the newest command if a seek or episode change was in flight.
@@ -452,7 +459,7 @@ class RoomPlayback implements RoomSyncHost {
     _ticker?.cancel();
     if (room.isBroadcaster(this)) {
       scheduleMicrotask(() {
-        if (room.isBroadcaster(this)) room.end();
+        if (room.isBroadcaster(this)) room.detachBroadcaster(this);
       });
     } else {
       unfollow();

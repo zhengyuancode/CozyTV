@@ -8,6 +8,7 @@ import 'package:http/http.dart' as http;
 
 import 'cozy_engine.dart';
 import 'cloud_catalog.dart';
+import 'content_safety.dart';
 import 'models.dart';
 import 'web_rules.dart';
 import 'source_checker.dart';
@@ -118,6 +119,7 @@ class CozyDiscoveryReport {
   int candidates = 0;
   int duplicates = 0;
   int skipped = 0;
+  int blocked = 0;
   int notAdapted = 0;
   bool cancelled = false;
 }
@@ -246,6 +248,7 @@ class CozySourceDiscovery {
   Future<CozyDiscoveryReport> discover(
     List<Uri> repositories, {
     void Function(String message, int completed, int total)? onProgress,
+    Set<String> blockedIdentities = const {},
   }) async {
     networkIssues.clear();
     passed = 0;
@@ -330,6 +333,11 @@ class CozySourceDiscovery {
         if (entry['searchable']?.toString() == '0') continue;
         final raw =
             cozyWebSource(entry, configUri) ?? CozySource.fromJson(entry);
+        final safety = cozySourceNameSafety(raw);
+        if (safety != null) {
+          report.blocked++;
+          continue;
+        }
         final catalogSources = CozyCloudCatalog.fromTvbox(
           entry,
           configUri,
@@ -337,6 +345,10 @@ class CozySourceDiscovery {
         if (catalogSources.isNotEmpty) {
           for (final source in catalogSources) {
             final identity = cozySourceIdentity(source);
+            if (blockedIdentities.contains(identity)) {
+              report.blocked++;
+              continue;
+            }
             if (plan?.covers(source) == true) {
               if (!covered.add(identity)) report.duplicates++;
               continue;
@@ -373,6 +385,10 @@ class CozySourceDiscovery {
           throw const FormatException('接口地址无效');
         }
         final identity = cozySourceIdentity(source);
+        if (blockedIdentities.contains(identity)) {
+          report.blocked++;
+          continue;
+        }
         if (plan?.covers(source) == true) {
           if (!covered.add(identity)) report.duplicates++;
           continue;
@@ -473,6 +489,9 @@ class CozySourceDiscovery {
               ? '${source.name}：通过，抽样网盘分享可解析（未验证登录播放）'
               : '${source.name}：通过，抽样媒体可访问（未验证解码）',
         );
+      } else if (result.status == CozySourceStatus.unsafe) {
+        report.blocked++;
+        report.messages.add('${source.name}：${result.message}');
       } else {
         report.skipped++;
         report.messages.add(

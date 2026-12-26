@@ -640,6 +640,9 @@ class CozyDanmaku extends ChangeNotifier {
     );
   }
 
+  void showEpisodes(BuildContext context, Player player) =>
+      _panel(context, player, episodes: true);
+
   void _panel(BuildContext context, Player player, {bool episodes = false}) {
     if (episodes && roomPlayback?.sourceLocked == true) return;
     showDialog<void>(
@@ -895,13 +898,16 @@ class CozyDanmaku extends ChangeNotifier {
             mainAxisSize: MainAxisSize.min,
             children: [
               ListenableBuilder(
-                listenable: this,
-                builder: (_, _) => switch (roomPlayback) {
-                  final playback? => RoomButton(
-                    playback: playback,
-                    compact: true,
-                  ),
-                  null => const SizedBox.shrink(),
+                listenable: Listenable.merge([
+                  this,
+                  roomPlayback?.room ?? watchRoom,
+                ]),
+                builder: (_, _) {
+                  final playback = roomPlayback;
+                  if (playback == null || !playback.room.active) {
+                    return const SizedBox.shrink();
+                  }
+                  return RoomButton(playback: playback, compact: true);
                 },
               ),
               ListenableBuilder(

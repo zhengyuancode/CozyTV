@@ -93,10 +93,6 @@ class _SourceCheckDialogState extends State<SourceCheckDialog> {
             Text('已完成 $_completed / ${widget.sources.length}'),
             const SizedBox(height: 12),
             Text(_last, maxLines: 4, overflow: TextOverflow.ellipsis),
-            const SizedBox(height: 12),
-            const Text(
-              '完成后自动移除地址无效或连续两次返回 404/410 的源。超时、空内容、暂不支持的源会保留。取消不会清理任何源。',
-            ),
           ],
         ),
       ),

@@ -124,6 +124,7 @@ Future<void> connect(
   await until(() => host.connected && guest.connected);
   expect(host.host, isTrue);
   expect(guest.host, isFalse);
+  await until(() => host.peerSourcesReady && guest.peerSourcesReady);
 }
 
 void main() {
@@ -143,6 +144,7 @@ void main() {
         expect(host.messages.last.text, '好');
         guest.end();
         await until(() => !host.active);
+        expect(host.notice, '好友已退出，房间已解散');
         for (final room in [host, guest]) {
           expect(room.messages, isEmpty);
           expect(room.remote, isNull);
@@ -152,6 +154,55 @@ void main() {
       },
     );
   }
+
+  WatchRoom quickRoom() {
+    final room = WatchRoom(
+      heartbeatTimeout: const Duration(milliseconds: 500),
+      awayGrace: const Duration(milliseconds: 900),
+      pulseInterval: const Duration(milliseconds: 150),
+    );
+    addTearDown(room.dispose);
+    return room;
+  }
+
+  test('switching to the background keeps the room alive', () async {
+    final host = quickRoom(), guest = quickRoom();
+    await connect(host, guest);
+    guest.setBackground(true);
+    await Future<void>.delayed(const Duration(milliseconds: 750));
+    expect(host.connected, isTrue);
+    expect(host.notice, isNull);
+    guest.setBackground(false);
+    await Future<void>.delayed(const Duration(milliseconds: 750));
+    expect(host.connected, isTrue);
+    expect(guest.connected, isTrue);
+    host.setBackground(true);
+    await Future<void>.delayed(const Duration(milliseconds: 750));
+    expect(guest.connected, isTrue);
+    expect(host.connected, isTrue);
+    host.setBackground(false);
+    await Future<void>.delayed(const Duration(milliseconds: 750));
+    expect(host.connected, isTrue);
+    expect(guest.connected, isTrue);
+  });
+
+  test('an abandoned backgrounded peer expires after the away grace', () async {
+    final host = quickRoom(), guest = quickRoom();
+    await connect(host, guest);
+    guest.setBackground(true);
+    guest.stopHeartbeatForTest();
+    await until(() => !host.active);
+    expect(host.notice, '连接中断，房间已关闭');
+  });
+
+  test('peer closing the room ends the other side immediately', () async {
+    final host = session(), guest = session();
+    await connect(host, guest);
+    host.end();
+    await until(() => !guest.active);
+    expect(guest.notice, '房主已解散房间');
+    expect(host.active, isFalse);
+  });
 
   test(
     'reject non-room input, local services, invalid frames and private titles',
@@ -409,12 +460,16 @@ void main() {
     expect(main.seeks, 0);
     expect(guest.remote!.episode, 2);
     owner.dispose();
+    expect(owner.current, isNull);
+    await until(() => host.hostSelecting && guest.hostSelecting);
+    expect(host.active && guest.active, isTrue);
+    expect(guest.remote, isNull);
+    host.end();
     await until(() => !guest.active);
-    expect(host.active, isFalse);
   });
 
   test(
-    'detaching a player invalidates a pending invitation and stale controls',
+    'detaching a player keeps the room waiting instead of ending it',
     () async {
       final host = session();
       final owner = _attach(host, _Backend(), () => 1);
@@ -427,8 +482,11 @@ void main() {
       expect(owner.current, isNotNull);
       owner.dispose();
       expect(owner.current, isNull);
+      await until(() => host.hostSelecting);
+      expect(host.active, isTrue);
+      expect(host.invite, isNotNull);
+      host.end();
       await until(() => !host.active);
-      expect(host.invite, isNull);
     },
   );
 
@@ -449,8 +507,11 @@ void main() {
       expect(guest.connected, isTrue);
       owner.dispose();
       expect(owner.current, isNull);
-      await until(() => !guest.active);
+      await until(() => host.hostSelecting && guest.hostSelecting);
+      expect(host.active && guest.active, isTrue);
       expect(guest.remote, isNull);
+      host.end();
+      await until(() => !guest.active);
     },
   );
 
@@ -527,11 +588,15 @@ void main() {
     );
     guest.report(false, false, mismatch: true);
     await until(() => host.guestMismatch);
+    expect(host.guestBlocked, isTrue);
+    guest.report(false, false, unavailable: true);
+    await until(() => host.guestUnavailable && !host.guestMismatch);
+    expect(host.guestBlocked, isTrue);
     different = false;
     await until(() => guest.remote!.revision == 2);
     viewer.follow();
     await until(() => host.guestFollowing && other.state.playing);
-    expect(host.guestMismatch, isFalse);
+    expect(host.guestMismatch || host.guestUnavailable, isFalse);
     expect(other.state.position, main.state.position);
     expect(b.offsetMs, 1750);
     expect(owner.sourceLocked, isFalse);
@@ -778,6 +843,25 @@ void main() {
     );
   }
 
+  testWidgets('host sees a prompt to switch sources when the guest cannot enter', (
+    tester,
+  ) async {
+    final host = session()
+      ..phase = RoomPhase.connected
+      ..host = true
+      ..guestUnavailable = true;
+    final playback = _attach(host, _Backend(), () => 1);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(body: RoomChat(room: playback.room)),
+      ),
+    );
+    expect(find.text('好友片源检查失败，无法进入当前片源，请换一个片源'), findsOneWidget);
+    expect(find.text('换片源'), findsOneWidget);
+    expect(find.text('好友片源检查失败'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+  });
+
   testWidgets('small screen accepts plain chat and clears it when leaving', (
     tester,
   ) async {
@@ -810,6 +894,143 @@ void main() {
     expect(host.messages, isEmpty);
     expect(find.text('创建双人房间'), findsOneWidget);
     await tester.pumpWidget(const SizedBox());
+  });
+
+  test('exchange chunked source fingerprints and live intersection updates', () async {
+    final host = session(), guest = session();
+    String key(int id) => id.toRadixString(16).padLeft(64, '0');
+    final shared = [for (var i = 0; i < 90; i++) key(i)];
+    final hostOnly = key(1001), guestOnly = key(1002);
+    host.setLocalSourceKeys([...shared, hostOnly]);
+    guest.setLocalSourceKeys([...shared.take(70), guestOnly]);
+    await connect(host, guest);
+    final expected = shared.take(70).toSet();
+    expect(host.sharedSourceKeys, expected);
+    expect(guest.sharedSourceKeys, expected);
+    expect(host.peerSupportsSources && guest.peerSupportsSources, isTrue);
+
+    guest.setLocalSourceKeys([shared[0], guestOnly]);
+    await until(() => host.sharedSourceKeys.length == 1);
+    await until(() => guest.sharedSourceKeys.length == 1);
+    expect(host.sharedSourceKeys, {shared[0]});
+    expect(guest.sharedSourceKeys, {shared[0]});
+
+    host.setLocalSourceKeys([hostOnly]);
+    await until(() => host.sharedSourceKeys.isEmpty);
+    await until(() => guest.sharedSourceKeys.isEmpty);
+
+    final many = [
+      for (var i = 0; i < 450; i++) key(10000 + i),
+    ];
+    host.setLocalSourceKeys(many);
+    guest.setLocalSourceKeys(many);
+    await until(() =>
+        host.sharedSourceKeys.length == 400 &&
+        guest.sharedSourceKeys.length == 400);
+    expect(guest.sharedSourceKeys, host.sharedSourceKeys);
+    expect(host.connected && guest.connected, isTrue);
+  });
+
+  for (final bad in [
+    {'op': 'sources', 'part': 0, 'total': 1, 'keys': ['bad']},
+    {
+      'op': 'sources',
+      'part': 0,
+      'total': 1,
+      'keys': ['a' * 64, 'a' * 64],
+    },
+    {'op': 'sources', 'part': 1, 'total': 2, 'keys': ['a' * 64]},
+    {'op': 'sources', 'part': 0, 'total': 11, 'keys': []},
+    {
+      'op': 'sources',
+      'part': 0,
+      'total': 1,
+      'keys': ['a' * 64],
+      'shared': true,
+    },
+    {'op': 'sources', 'part': 0, 'total': 1, 'keys': ['a' * 64], 'extra': 1},
+  ]) {
+    test('reject invalid source list packet $bad', () async {
+      final host = session();
+      await host.create(InternetAddress.loopbackIPv4, hosting: true);
+      final wire = await RoomWire.connect(host.invite! as RoomInvite);
+      addTearDown(wire.close);
+      wire.receive = (p) {
+        if (p['op'] == 'accept') wire.send(bad);
+      };
+      await until(() => host.phase == RoomPhase.approval);
+      host.approve();
+      await until(() => !host.active);
+    });
+  }
+
+  test('host detach enters lobby and a new selection resumes the room', () async {
+    final host = session(), guest = session();
+    final main = _Backend(), other = _Backend();
+    main.state = main.state.copyWith(
+      position: const Duration(seconds: 20),
+      playing: true,
+    );
+    var episode = 1;
+    final owner = _attach(host, main, () => episode);
+    final viewer = _attach(guest, other, () => 1);
+    await connect(host, guest, owner: owner);
+    await until(() => guest.remote != null);
+    viewer.follow();
+    await until(() => host.guestFollowing && other.state.playing);
+
+    owner.dispose();
+    await until(() => host.hostSelecting && guest.hostSelecting);
+    expect(host.active && guest.active, isTrue);
+    expect(host.connected && guest.connected, isTrue);
+    expect(guest.remote, isNull);
+    expect(viewer.following, isFalse);
+    expect(other.state.playing, isFalse);
+
+    episode = 2;
+    final nextBackend = _Backend()
+      ..state = main.state.copyWith(
+        position: const Duration(seconds: 12),
+        playing: true,
+      );
+    final next = _attach(host, nextBackend, () => episode);
+    expect(host.attachBroadcaster(next), isTrue);
+    await until(
+      () =>
+          !host.hostSelecting &&
+          !guest.hostSelecting &&
+          guest.remote?.episode == 2,
+    );
+    expect(guest.remote!.position, 12000);
+    expect(host.connected && guest.connected, isTrue);
+
+    host.end();
+    await until(() => !guest.active);
+    expect(host.active, isFalse);
+  });
+
+  test('new host never sends capability packets to an old client', () async {
+    final host = session();
+    final owner = _attach(host, _Backend(), () => 1);
+    await host.create(
+      InternetAddress.loopbackIPv4,
+      hosting: true,
+      broadcaster: owner,
+    );
+    final wire = await RoomWire.connect(host.invite! as RoomInvite);
+    addTearDown(wire.close);
+    final seen = <String>[];
+    wire.receive = (p) => seen.add('${p['op']}');
+    await until(() => host.phase == RoomPhase.approval);
+    host.approve();
+    await until(() => host.connected);
+    seen.clear();
+    host.detachBroadcaster(owner);
+    await Future<void>.delayed(const Duration(milliseconds: 120));
+    expect(host.connected, isTrue);
+    expect(seen, isNot(contains('lobby')));
+    expect(seen, isNot(contains('sources')));
+    host.end();
   });
 
   const library = String.fromEnvironment('COZYTV_LIBMPV');

@@ -5,10 +5,11 @@ import 'package:http/http.dart' as http;
 
 import 'cozy_engine.dart';
 import 'cloud_catalog.dart';
+import 'content_safety.dart';
 import 'models.dart';
 import 'hls_preparer.dart';
 
-enum CozySourceStatus { reachable, unavailable, uncertain, unsupported }
+enum CozySourceStatus { reachable, unavailable, uncertain, unsupported, unsafe }
 
 class CozySourceCheck {
   const CozySourceCheck(
@@ -21,7 +22,9 @@ class CozySourceCheck {
   final CozySource source;
   final CozySourceStatus status;
   final String message;
-  bool get shouldRemove => status == CozySourceStatus.unavailable;
+  bool get shouldRemove =>
+      status == CozySourceStatus.unavailable ||
+      status == CozySourceStatus.unsafe;
 }
 
 /// Probe without switching the user's selected source. Only repeatable,
@@ -46,6 +49,10 @@ class CozySourceChecker {
   late final _probe = CozyHlsPreparer(client: _client, filterAds: false);
 
   Future<CozySourceCheck> check(CozySource source) async {
+    final nameReason = cozySourceNameSafety(source);
+    if (nameReason != null) {
+      return CozySourceCheck(source, CozySourceStatus.unsafe, nameReason);
+    }
     if (source.isCloudCatalog) {
       try {
         if (await _catalog.probe(source).timeout(budget) && !_closed) {
@@ -127,6 +134,23 @@ class CozySourceChecker {
     }
     if (_closed) {
       return CozySourceCheck(source, CozySourceStatus.uncertain, '检测已取消');
+    }
+    if (source.type == 0 || source.type == 1) {
+      try {
+        final limit = remaining();
+        final categoryLimit = limit < const Duration(seconds: 6)
+            ? limit
+            : const Duration(seconds: 6);
+        final categories = await engine
+            .categories(source)
+            .timeout(categoryLimit);
+        final reason = cozyCategorySafetyReason(categories);
+        if (reason != null) {
+          return CozySourceCheck(source, CozySourceStatus.unsafe, reason);
+        }
+      } catch (_) {
+        // Failure to read categories is inconclusive and never flags a source.
+      }
     }
     // Search-only catalogs may have no front page.
     if (!_closed && page != null && page.videos.isEmpty && source.type != 4) {

@@ -5,6 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../engine/cozy_engine.dart';
 import '../engine/cloud_catalog.dart';
+import '../engine/content_safety.dart';
 import '../engine/models.dart';
 import 'source_check_dialog.dart';
 import 'system_proxy.dart';
@@ -31,6 +32,7 @@ class CozySourceManager extends StatefulWidget {
 class _CozySourceManagerState extends State<CozySourceManager> {
   late final CozyEngine _engine = widget.engine ?? CozyHttpEngine();
   final _sources = <CozySource>[];
+  final _blocked = <String>{};
   CozySource? _selected;
   bool _hasCleanupBackup = false;
   bool _hasDiscoveryReport = false;
@@ -51,6 +53,11 @@ class _CozySourceManagerState extends State<CozySourceManager> {
       );
       _hasCleanupBackup = prefs.containsKey('cozytv.cleanupBackup');
       _hasDiscoveryReport = prefs.containsKey('cozytv.discoveryReport');
+      _blocked
+        ..clear()
+        ..addAll(
+          _readBlockedIdentities(prefs.getString('cozytv.blockedSources')),
+        );
       if (!mounted) return;
       if (saved != null) {
         final entries = (jsonDecode(saved) as List)
@@ -143,6 +150,88 @@ class _CozySourceManagerState extends State<CozySourceManager> {
     }
   }
 
+  Set<String> _readBlockedIdentities(String? raw) {
+    if (raw == null) return {};
+    try {
+      final list = jsonDecode(raw);
+      if (list is! List) return {};
+      return {
+        for (final entry in list)
+          if (entry is Map && entry['identity'] is String)
+            entry['identity'] as String
+          else if (entry is String)
+            entry,
+      };
+    } catch (_) {
+      return {};
+    }
+  }
+
+  Future<void> _rememberBlocked(
+    List<({CozySource source, String reason})> blocked,
+  ) async {
+    if (blocked.isEmpty) return;
+    final prefs = await SharedPreferences.getInstance();
+    final existing = <Map<String, dynamic>>[];
+    final raw = prefs.getString('cozytv.blockedSources');
+    if (raw != null) {
+      try {
+        final list = jsonDecode(raw);
+        if (list is List) {
+          existing.addAll(
+            list.whereType<Map>().map((e) => Map<String, dynamic>.from(e)),
+          );
+        }
+      } catch (_) {
+        // Rebuild the tombstone list if old data was malformed.
+      }
+    }
+    final now = DateTime.now().toUtc().toIso8601String();
+    final added = <String>[];
+    for (final item in blocked) {
+      final identity = cozySourceIdentity(item.source);
+      if (_blocked.contains(identity)) continue;
+      _blocked.add(identity);
+      added.add(identity);
+      existing.add({
+        'identity': identity,
+        'name': item.source.name,
+        'api': item.source.api.toString(),
+        'reason': item.reason,
+        'blockedAt': now,
+      });
+    }
+    if (added.isEmpty) return;
+    if (!await prefs.setString('cozytv.blockedSources', jsonEncode(existing))) {
+      _blocked.removeAll(added);
+      throw StateError('拦截记录保存失败');
+    }
+  }
+
+  Future<void> _forgetBlocked(Set<String> identities) async {
+    if (identities.isEmpty) return;
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString('cozytv.blockedSources');
+    if (raw == null) return;
+    final existing = <Map<String, dynamic>>[];
+    try {
+      final list = jsonDecode(raw);
+      if (list is List) {
+        existing.addAll(
+          list.whereType<Map>().map((e) => Map<String, dynamic>.from(e)),
+        );
+      }
+    } catch (_) {}
+    final kept = existing
+        .where((entry) => !identities.contains(entry['identity']))
+        .toList();
+    _blocked.removeAll(identities);
+    if (kept.length == existing.length) return;
+    if (!await prefs.setString('cozytv.blockedSources', jsonEncode(kept))) {
+      throw StateError('拦截记录更新失败');
+    }
+  }
+
   Future<void> _add() async {
     final name = TextEditingController();
     final address = TextEditingController();
@@ -217,7 +306,7 @@ class _CozySourceManagerState extends State<CozySourceManager> {
     }
     setState(() => _busy = true);
     try {
-      final added = config
+      final imported = config
           ? await _engine.importSources(uri)
           : [
               CozySource(
@@ -226,7 +315,16 @@ class _CozySourceManagerState extends State<CozySourceManager> {
                 api: uri,
               ),
             ];
+      final fresh = imported
+          .where((s) => !_blocked.contains(cozySourceIdentity(s)))
+          .toList();
+      final screened = await cozyScreenSources(_engine, fresh);
+      final added = screened.allowed;
       if (!mounted) return;
+      if (added.isEmpty) {
+        _message('配置中没有可添加的站点');
+        return;
+      }
       for (final source in added) {
         _sources.removeWhere((s) => s.id == source.id);
         _sources.add(source);
@@ -282,6 +380,9 @@ class _CozySourceManagerState extends State<CozySourceManager> {
           .where((r) => r.shouldRemove)
           .map((r) => r.source)
           .toSet();
+      final unsafe = results
+          .where((r) => r.status == CozySourceStatus.unsafe)
+          .toList();
       if (removed.isNotEmpty) {
         final prefs = await SharedPreferences.getInstance();
         final backup = jsonEncode({
@@ -293,6 +394,12 @@ class _CozySourceManagerState extends State<CozySourceManager> {
         }
         if (!mounted) return;
         _hasCleanupBackup = true;
+        if (unsafe.isNotEmpty) {
+          await _rememberBlocked([
+            for (final result in unsafe)
+              (source: result.source, reason: result.message),
+          ]);
+        }
         _sources.removeWhere(removed.contains);
         if (!_sources.contains(_selected)) {
           _selected = _sources.where((s) => s.supported).firstOrNull;
@@ -310,41 +417,7 @@ class _CozySourceManagerState extends State<CozySourceManager> {
       }
       if (!mounted) return;
       setState(() => _busy = false);
-      await showDialog<void>(
-        context: context,
-        builder: (context) => AlertDialog(
-          title: Text('检测完成 · 移除 ${removed.length} 个源'),
-          content: SizedBox(
-            width: 560,
-            height: 300,
-            child: ListView(
-              children: results
-                  .map(
-                    (r) => ListTile(
-                      leading: Icon(
-                        r.shouldRemove
-                            ? Icons.delete_outline
-                            : r.status == CozySourceStatus.reachable
-                            ? Icons.check_circle_outline
-                            : Icons.info_outline,
-                      ),
-                      title: Text(r.source.name),
-                      subtitle: Text(
-                        r.shouldRemove ? '已移除：${r.message}' : r.message,
-                      ),
-                    ),
-                  )
-                  .toList(),
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: const Text('完成'),
-            ),
-          ],
-        ),
-      );
+      _message('检测完毕');
       if (mounted && selectedBefore != _selected && _selected != null) {
         await _load();
       }
@@ -380,6 +453,7 @@ class _CozySourceManagerState extends State<CozySourceManager> {
       _selected ??= _sources.where((s) => s.supported).firstOrNull;
       await _save();
       await prefs.remove('cozytv.cleanupBackup');
+      await _forgetBlocked(restored.map(cozySourceIdentity).toSet());
       if (!mounted) return;
       setState(() => _hasCleanupBackup = false);
       _message('已恢复上次清理的源');
@@ -442,6 +516,7 @@ class _CozySourceManagerState extends State<CozySourceManager> {
         builder: (_) => SourceDiscoveryDialog(
           discovery: discovery,
           repositories: repositories,
+          blockedIdentities: _blocked,
         ),
       );
       if (!mounted) return;
@@ -498,7 +573,7 @@ class _CozySourceManagerState extends State<CozySourceManager> {
       final record = {
         'time': DateTime.now().toUtc().toIso8601String(),
         'summary':
-            '候选 ${report.candidates} · 通过 ${report.accepted.length} · 新增 $added · 重复 ${report.duplicates} · 跳过 ${report.skipped}',
+            '候选 ${report.candidates} · 通过 ${report.accepted.length} · 新增 $added · 重复 ${report.duplicates} · 跳过 ${report.skipped + report.blocked}',
         'repositorySites': report.repositorySites,
         'repositoriesRead': report.repositoriesRead,
         'repositoriesTotal': repositories.length,
@@ -569,13 +644,6 @@ class _CozySourceManagerState extends State<CozySourceManager> {
                     ? '检测时间未记录'
                     : '检测时间：${DateTime.tryParse(record['time'].toString())?.toLocal() ?? record['time']}',
               ),
-              const Text('已合并重复接口和目录镜像。打开需要网盘的影片时才会提示登录。'),
-              if (record['adapterVersion'] != 'unified-1')
-                const Text('这是较早版本保存的报告，请重新执行“发现并导入可用源”。'),
-              if (record['notAdapted'] != null)
-                Text('其中 ${record['notAdapted']} 个候选需要继续适配。'),
-              const SizedBox(height: 8),
-              const Text('仅表示抽样可访问，未验证实际解码播放。'),
               const SizedBox(height: 8),
               if (record['repositorySites'] case final Map sites
                   when sites.isNotEmpty)
@@ -687,12 +755,6 @@ class _CozySourceManagerState extends State<CozySourceManager> {
                     '内容源配置',
                     style: Theme.of(context).textTheme.headlineSmall,
                   ),
-                  const SizedBox(height: 8),
-                  Text(
-                    '检查 ${cozyBuiltInRepositories.length} 个内置仓库${_repositories.length > cozyBuiltInRepositories.length ? "和 ${_repositories.length - cozyBuiltInRepositories.length} 个自定义仓库" : ""}，更新已有目录，去重后导入通过检测的新源。',
-                  ),
-                  const SizedBox(height: 4),
-                  const Text('手动发现会运行受支持的源脚本。搜索使用全部已启用的源，需要网盘时再登录。'),
                   const SizedBox(height: 16),
                   Wrap(
                     spacing: 12,
@@ -740,11 +802,11 @@ class _CozySourceManagerState extends State<CozySourceManager> {
                     SwitchListTile(
                       contentPadding: EdgeInsets.zero,
                       title: const Text('自动检查并添加可用源'),
-                      subtitle: Text(
-                        catalog.checkedAt == null
-                            ? '每隔 24 小时首次搜索时检查同一批仓库，后台不运行脚本'
-                            : '最近检查 ${MaterialLocalizations.of(context).formatShortDate(catalog.checkedAt!.toLocal())} ${TimeOfDay.fromDateTime(catalog.checkedAt!.toLocal()).format(context)}',
-                      ),
+                      subtitle: catalog.checkedAt == null
+                          ? null
+                          : Text(
+                              '最近检查 ${MaterialLocalizations.of(context).formatShortDate(catalog.checkedAt!.toLocal())} ${TimeOfDay.fromDateTime(catalog.checkedAt!.toLocal()).format(context)}',
+                            ),
                       value: catalog.automatic,
                       onChanged: _busy ? null : (value) => _toggle(value),
                     ),

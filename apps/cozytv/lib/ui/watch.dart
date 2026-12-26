@@ -74,6 +74,7 @@ class CozyWatch extends StatefulWidget {
     this.roomStart,
     this.history,
     this.roomLookup,
+    this.roomHost = false,
   }) : _roomSource = source,
        historySource = source,
        shareKey = '',
@@ -109,9 +110,11 @@ class CozyWatch extends StatefulWidget {
     this.onChangeSource,
   }) : _roomSource = null,
        roomStart = null,
-       roomLookup = null;
+       roomLookup = null,
+       roomHost = false;
 
   final RoomLookup? roomLookup;
+  final bool roomHost;
   final ({RoomSelection selection, int generation, RoomTarget target})?
   roomStart;
 
@@ -155,6 +158,7 @@ class _CozyWatchState extends State<CozyWatch> with WidgetsBindingObserver {
   Timer? _checkpoint;
   StreamSubscription<bool>? _onPause;
   bool _recording = false;
+  bool _roomWasActive = false;
   Map? _savedComments;
   void _record() {
     if (!_recording || _opening || _error != null || widget.roomStart != null) {
@@ -691,6 +695,47 @@ class _CozyWatchState extends State<CozyWatch> with WidgetsBindingObserver {
         .showSnackBar(const SnackBar(content: Text(roomMismatch)));
   }
 
+  void _notifyUnavailable() {
+    if (!mounted) return;
+    watchRoom.report(false, false, unavailable: true);
+  }
+
+  void _onRoomStateChanged() {
+    if (!mounted) return;
+    final active = watchRoom.active;
+    if (_roomWasActive &&
+        !active &&
+        watchRoom.notice != null &&
+        !watchRoom.panelOpen) {
+      final notice = watchRoom.notice!;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || watchRoom.active) return;
+        if (ModalRoute.of(context)?.isCurrent == true) {
+          ScaffoldMessenger.of(context)
+              .showSnackBar(SnackBar(content: Text(notice)));
+        }
+      });
+    }
+    _roomWasActive = active;
+    if (watchRoom.host ||
+        !watchRoom.hostSelecting ||
+        !watchRoom.active) {
+      return;
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted ||
+          watchRoom.host ||
+          !watchRoom.hostSelecting ||
+          !watchRoom.active) {
+        return;
+      }
+      if (ModalRoute.of(context)?.isCurrent == true &&
+          Navigator.of(context).canPop()) {
+        Navigator.of(context).pop();
+      }
+    });
+  }
+
   Future<bool> _playRoom(
     CozyEpisode episode,
     RoomTarget target,
@@ -711,7 +756,11 @@ class _CozyWatchState extends State<CozyWatch> with WidgetsBindingObserver {
     );
     if (!valid()) return false;
     if (_error != null) {
-      if (_error!.contains(roomMismatch)) _notifyMismatch();
+      if (_error!.contains(roomMismatch)) {
+        _notifyMismatch();
+      } else {
+        _notifyUnavailable();
+      }
       return false;
     }
     if (_room == null || _room!.mismatch != null) {
@@ -792,6 +841,16 @@ class _CozyWatchState extends State<CozyWatch> with WidgetsBindingObserver {
       });
     }
     _danmaku.selectEpisode = (episode) => _play(episode);
+    _roomWasActive = watchRoom.active;
+    watchRoom.addListener(_onRoomStateChanged);
+    if (widget.roomHost &&
+        widget._roomSource != null &&
+        watchRoom.active &&
+        watchRoom.host) {
+      _enableRoom();
+      final room = _room;
+      if (room != null) watchRoom.attachBroadcaster(room);
+    }
     _danmaku.qualities = () => [
       if (!_opening && !_transferring && _currentEpisode != null) ...[
         if (widget.quark != null && _lastKind == CozyPlaybackKind.sharePreview)
@@ -1290,6 +1349,7 @@ class _CozyWatchState extends State<CozyWatch> with WidgetsBindingObserver {
     unawaited(_previewDuration?.cancel());
     _scroll.dispose();
     _probe.close();
+    watchRoom.removeListener(_onRoomStateChanged);
     _room?.dispose();
     _danmaku.dispose();
     if (_ready case final ready? when !ready.isCompleted) {
@@ -1305,12 +1365,65 @@ class _CozyWatchState extends State<CozyWatch> with WidgetsBindingObserver {
     super.dispose();
   }
 
+  Widget _episodePlaceholder(BuildContext context) {
+    final hasEpisodes = _detail?.lines.any((line) => line.episodes.isNotEmpty) == true;
+    final locked = _sourceLocked;
+    final canPick = !locked && hasEpisodes;
+    final text = locked
+        ? '请等待房主选择剧集'
+        : hasEpisodes
+        ? '请选择剧集开始播放'
+        : '此影片没有可用线路';
+    return ColoredBox(
+      color: const Color(0xff000000),
+      child: InkWell(
+        onTap: canPick
+            ? () => _danmaku.showEpisodes(context, _player)
+            : null,
+        child: Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(
+                Icons.playlist_play,
+                color: Colors.white70,
+                size: 44,
+              ),
+              const SizedBox(height: 12),
+              Text(
+                text,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 16,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              if (canPick) ...[
+                const SizedBox(height: 6),
+                const Text(
+                  '点击这里选择剧集',
+                  style: TextStyle(color: Colors.white60, fontSize: 13),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(
       title: Text(widget.video.title),
       actions: [
-        if (_room case final room?) RoomButton(playback: room),
+        if (_room case final room?)
+          ListenableBuilder(
+            listenable: watchRoom,
+            builder: (_, _) => watchRoom.active
+                ? RoomButton(playback: room)
+                : const SizedBox.shrink(),
+          ),
         if (widget.sourceAction case final action?)
           ListenableBuilder(
             listenable: watchRoom,
@@ -1335,6 +1448,11 @@ class _CozyWatchState extends State<CozyWatch> with WidgetsBindingObserver {
                         controller: _controller,
                         controls: (state) => _danmaku.controls(state, _player),
                       ),
+                      if (_currentEpisode == null &&
+                          _error == null &&
+                          !_opening &&
+                          widget.roomStart == null)
+                        _episodePlaceholder(context),
                       if (_opening ||
                           _error != null ||
                           (_transferring && _prepared == null))

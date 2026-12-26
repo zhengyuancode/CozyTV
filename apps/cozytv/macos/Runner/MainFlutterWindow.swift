@@ -1,5 +1,6 @@
 import Cocoa
 import FlutterMacOS
+import Security
 import SystemConfiguration
 
 class MainFlutterWindow: NSWindow {
@@ -27,6 +28,36 @@ class MainFlutterWindow: NSWindow {
         return
       }
       result("PROXY \(host):\(port)")
+    }
+
+    let localData = FlutterMethodChannel(
+      name: "cozytv/local_data", binaryMessenger: flutterViewController.engine.binaryMessenger)
+    localData.setMethodCallHandler { call, result in
+      guard call.method == "listSecretKeys" else {
+        result(FlutterMethodNotImplemented)
+        return
+      }
+      let query: [CFString: Any] = [
+        kSecClass: kSecClassGenericPassword,
+        kSecAttrService: "flutter_secure_storage_service",
+        kSecMatchLimit: kSecMatchLimitAll,
+        kSecReturnAttributes: true,
+      ]
+      var items: AnyObject?
+      let status = SecItemCopyMatching(query as CFDictionary, &items)
+      if status == errSecItemNotFound {
+        result([])
+        return
+      }
+      guard status == errSecSuccess else {
+        let message = SecCopyErrorMessageString(status, nil) as String? ?? "errSec \(status)"
+        result(FlutterError(code: "keychain", message: message, details: status))
+        return
+      }
+      let accounts = (items as? [[CFString: Any]] ?? []).compactMap {
+        $0[kSecAttrAccount] as? String
+      }
+      result(accounts)
     }
 
     super.awakeFromNib()

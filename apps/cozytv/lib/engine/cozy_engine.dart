@@ -88,6 +88,7 @@ class CozyHttpException implements Exception {
 abstract interface class CozyEngine {
   Future<List<CozySource>> importSources(Uri config);
   Future<CozyPage> browse(CozySource source, {String query = '', int page = 1});
+  Future<List<String>> categories(CozySource source);
   Future<CozyVideo> detail(CozySource source, String id);
   CozyPlayback resolve(CozyEpisode episode);
   Future<CozyPlayback> play(CozySource source, CozyEpisode episode);
@@ -260,6 +261,42 @@ class CozyHttpEngine implements CozyEngine {
       'pg': '$page',
       if (query.trim().isNotEmpty) 'wd': query.trim(),
     }, page);
+  }
+
+  @override
+  Future<List<String>> categories(CozySource source) async {
+    _check(source);
+    if (source.isCloudCatalog ||
+        source.isWebRule ||
+        source.isNetease ||
+        source.isScript ||
+        (source.type != 0 && source.type != 1)) {
+      return const [];
+    }
+    final body = await _get(
+      _api(source, {'ac': 'list', 'pg': '1'}),
+      headers: source.headers,
+    );
+    if (body.startsWith('<')) {
+      final root = XmlDocument.parse(body).rootElement;
+      final list = root.name.local == 'class' ? root : root.getElement('class');
+      return list
+              ?.findElements('ty')
+              .map((e) => e.innerText.trim())
+              .where((name) => name.isNotEmpty)
+              .toList() ??
+          const [];
+    }
+    final data = _json(body);
+    final raw = data['class'] ?? data['classes'] ?? data['types'];
+    if (raw is! List) return const [];
+    return [
+      for (final entry in raw)
+        if (entry is Map)
+          '${entry['type_name'] ?? entry['name'] ?? ''}'.trim()
+        else
+          '$entry'.trim(),
+    ].where((name) => name.isNotEmpty).toList();
   }
 
   List<CozyVideo> _videos(Map<String, dynamic> data) {

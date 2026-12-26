@@ -7,9 +7,11 @@ class SourceDiscoveryDialog extends StatefulWidget {
     super.key,
     required this.discovery,
     required this.repositories,
+    this.blockedIdentities = const {},
   });
   final CozySourceDiscovery discovery;
   final List<Uri> repositories;
+  final Set<String> blockedIdentities;
   @override
   State<SourceDiscoveryDialog> createState() => _SourceDiscoveryDialogState();
 }
@@ -28,6 +30,7 @@ class _SourceDiscoveryDialogState extends State<SourceDiscoveryDialog> {
     try {
       final report = await widget.discovery.discover(
         widget.repositories,
+        blockedIdentities: widget.blockedIdentities,
         onProgress: (message, completed, total) {
           if (mounted && !_cancelled) {
             setState(() {
@@ -75,8 +78,6 @@ class _SourceDiscoveryDialogState extends State<SourceDiscoveryDialog> {
                 style: TextStyle(color: Theme.of(context).colorScheme.error),
               ),
             Text('本次检查 ${widget.repositories.length} 个仓库及已有目录'),
-            const SizedBox(height: 16),
-            const Text('通过抽样检测的源才会导入。取消不导入；原有源不会被清空。检测可访问不代表已经解码播放。'),
           ],
         ),
       ),
@@ -152,7 +153,6 @@ class _RepositoryConfigDialogState extends State<RepositoryConfigDialog> {
             ExpansionTile(
               tilePadding: EdgeInsets.zero,
               title: Text('内置仓库（${cozyBuiltInRepositories.length}）'),
-              subtitle: const Text('始终参与手动发现和自动维护'),
               children: [
                 for (final url in cozyBuiltInRepositories)
                   ListTile(
@@ -164,10 +164,6 @@ class _RepositoryConfigDialogState extends State<RepositoryConfigDialog> {
                     ),
                   ),
               ],
-            ),
-            const SizedBox(height: 12),
-            const Text(
-              '可额外添加 $cozyCustomRepositoryLimit 个 GitHub 配置文件，每行一个。仅添加可信地址，手动发现时部分规则会运行脚本。留空保存即可恢复为仅使用内置仓库。',
             ),
             const SizedBox(height: 16),
             TextField(

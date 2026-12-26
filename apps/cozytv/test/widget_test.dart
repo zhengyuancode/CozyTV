@@ -13,6 +13,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:cozytv/ui/home.dart';
+import 'package:cozytv/ui/room_panel.dart';
 import 'package:cozytv/ui/cloud_catalog_page.dart';
 import 'package:cozytv/ui/source_manager.dart';
 import 'package:cozytv/ui/network_image.dart';
@@ -333,23 +334,56 @@ void main() {
     await tester.pumpAndSettle();
     final prefs = await SharedPreferences.getInstance();
     expect(prefs.getStringList('cozytv.searchHistory'), ['新影片', '旧影片']);
-    await tester.tap(find.byTooltip('搜索历史'));
+    await tester.tap(find.byType(TextField));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), '');
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('删除 新影片'));
     await tester.pumpAndSettle();
+    expect(prefs.getStringList('cozytv.searchHistory'), ['旧影片']);
     await tester.tap(find.text('旧影片'));
     await tester.pumpAndSettle();
     expect(
       tester.widget<TextField>(find.byType(TextField)).controller!.text,
       '旧影片',
     );
-    expect(prefs.getStringList('cozytv.searchHistory'), ['旧影片']);
-    await tester.tap(find.byTooltip('搜索历史'));
+    await tester.tap(find.byType(TextField));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('清空历史'));
+    await tester.tap(find.text('删除全部搜索历史'));
     await tester.pumpAndSettle();
     expect(prefs.getStringList('cozytv.searchHistory'), isEmpty);
   });
+
+  testWidgets(
+    'home app bar orders room entry and opens the room panel before playback',
+    (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: CozyHome(
+            cloudCatalog: testCatalog(),
+            recommendations: TestRecommendations(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('搜索历史'), findsNothing);
+      expect(find.byTooltip('观看历史'), findsOneWidget);
+      expect(find.text('一起看'), findsOneWidget);
+      expect(find.text('源管理'), findsOneWidget);
+      final historyX = tester.getTopLeft(find.byTooltip('观看历史')).dx;
+      final roomX = tester.getTopLeft(find.text('一起看')).dx;
+      final sourcesX = tester.getTopLeft(find.text('源管理')).dx;
+      expect(historyX, lessThan(roomX));
+      expect(roomX, lessThan(sourcesX));
+      await tester.tap(find.text('一起看'));
+      await tester.pumpAndSettle();
+      expect(find.byType(RoomPanel), findsOneWidget);
+      expect(find.text('创建双人房间'), findsOneWidget);
+      await tester.tap(find.byTooltip('收起'));
+      await tester.pumpAndSettle();
+      expect(find.byType(RoomPanel), findsNothing);
+    },
+  );
 
   testWidgets('search field suggests only history that starts with the input', (
     tester,
@@ -1019,13 +1053,12 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('检测并清理'));
     await tester.pumpAndSettle();
-    expect(find.text('检测完成 · 移除 1 个源'), findsOneWidget);
+    expect(find.text('检测完毕'), findsOneWidget);
+    expect(find.text('检测完成 · 移除 1 个源'), findsNothing);
     final prefs = await SharedPreferences.getInstance();
     expect((jsonDecode(prefs.getString('cozytv.sources')!) as List).length, 2);
     expect(prefs.getString('cozytv.selected'), 'good');
     expect(prefs.containsKey('cozytv.cleanupBackup'), isTrue);
-    await tester.tap(find.text('完成'));
-    await tester.pumpAndSettle();
     await tester.pumpWidget(const SizedBox());
     await tester.pumpWidget(
       MaterialApp(home: CozySourceManager(engine: engine())),
@@ -1093,8 +1126,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('检测并清理'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('完成'));
-      await tester.pumpAndSettle();
+      expect(find.text('检测完毕'), findsOneWidget);
       final prefs = await SharedPreferences.getInstance();
       expect(jsonDecode(prefs.getString('cozytv.sources')!), isEmpty);
       expect(prefs.getString('cozytv.selected'), isNull);
@@ -1265,9 +1297,9 @@ void main() {
       });
       await tester.pumpWidget(const MaterialApp(home: CozySourceManager()));
       await tester.pumpAndSettle();
-      expect(find.textContaining('5 个内置仓库和 1 个自定义仓库'), findsOneWidget);
       await tester.tap(find.text('高级设置'));
       await tester.pumpAndSettle();
+      expect(find.text('内置仓库（5）'), findsOneWidget);
       final field = find.byType(TextField);
       expect(tester.widget<TextField>(field).controller!.text, custom);
       await tester.enterText(field, 'http://bad.example/invalid');

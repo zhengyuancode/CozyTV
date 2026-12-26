@@ -1,8 +1,38 @@
+import 'dart:async';
+
 import 'package:cozytv/engine/cloud_index.dart';
 import 'package:cozytv/engine/cozy_engine.dart';
 import 'package:cozytv/engine/models.dart';
 import 'package:cozytv/engine/room_source.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+class _FlakyCatalog extends _Catalog {
+  _FlakyCatalog(super.video);
+  int browseFailures = 1;
+  int detailFailures = 1;
+
+  @override
+  Future<CozyPage> browse(
+    CozySource source, {
+    String query = '',
+    int page = 1,
+  }) {
+    if (browseFailures > 0) {
+      browseFailures--;
+      return Future.error(TimeoutException('slow source'));
+    }
+    return super.browse(source, query: query, page: page);
+  }
+
+  @override
+  Future<CozyVideo> detail(CozySource source, String id) {
+    if (detailFailures > 0) {
+      detailFailures--;
+      return Future.error(const CozyHttpException(503));
+    }
+    return super.detail(source, id);
+  }
+}
 
 class _Catalog extends CozyHttpEngine {
   _Catalog(this.video);
@@ -106,6 +136,66 @@ void main() {
     expect(
       roomTarget(local, video, CozyLine('夸克网盘', [second]), second),
       isNull,
+    );
+  });
+
+  test('room lookup retries a transient network failure once', () async {
+    final line = CozyLine('main', [episode]);
+    final video = CozyVideo(id: 'v1', title: '故事', lines: [line]);
+    final target = roomTarget(source, video, line, episode)!;
+    final engine = _FlakyCatalog(video);
+    addTearDown(engine.close);
+    final result = await findRoomSelection(
+      sources: [source],
+      engineFor: (_) => engine,
+      title: video.title,
+      target: target,
+      active: () => true,
+    );
+    expect(result?.episode, same(episode));
+    expect(engine.browseFailures, 0);
+    expect(engine.detailFailures, 0);
+  });
+
+  test('only supported ordinary enabled sources join the shared set', () {
+    expect(roomSourceKey(source), matches(RegExp(r'^[a-f0-9]{64}$')));
+    expect(roomSourceKey(source.withDiscovery(id: 'other')), roomSourceKey(source));
+    expect(roomSourceKey(source), isNot(roomSourceKey(CozySource(id: 'two', name: 'two', api: Uri.https('example.com', '/api2')))));
+    expect(allowsRoomSource(source), isTrue);
+    expect(allowsRoomSource(null), isFalse);
+    expect(
+      allowsRoomSource(
+        CozySource(
+          id: 'cloud',
+          name: '网盘目录',
+          api: Uri.https('example.com', '/cloud'),
+          type: 3,
+          ext: 'cozytv:catalog',
+        ),
+      ),
+      isFalse,
+    );
+    expect(
+      allowsRoomSource(
+        CozySource(
+          id: 'cloud-url',
+          name: '云地址',
+          api: Uri.parse('cozycloud://episode/1'),
+        ),
+      ),
+      isFalse,
+    );
+    expect(
+      allowsRoomSource(
+        CozySource(
+          id: 'unsupported',
+          name: '未适配',
+          api: Uri.https('example.com', '/plugin.py'),
+          type: 3,
+          ext: 'plugin.py',
+        ),
+      ),
+      isFalse,
     );
   });
 

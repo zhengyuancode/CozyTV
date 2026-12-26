@@ -14,6 +14,8 @@ class CozySearchSuggestions extends StatefulWidget {
     required this.select,
     required this.online,
     required this.toggleOnline,
+    required this.removeHistory,
+    required this.clearHistory,
   });
 
   final String query;
@@ -23,6 +25,8 @@ class CozySearchSuggestions extends StatefulWidget {
   final ValueChanged<String> select;
   final bool online;
   final ValueChanged<bool> toggleOnline;
+  final ValueChanged<String> removeHistory;
+  final VoidCallback clearHistory;
 
   @override
   State<CozySearchSuggestions> createState() => _CozySearchSuggestionsState();
@@ -70,6 +74,44 @@ class _CozySearchSuggestionsState extends State<CozySearchSuggestions> {
     super.dispose();
   }
 
+  Widget _historyChip(ThemeData theme, String name) => Material(
+      color: theme.colorScheme.surfaceContainerHighest,
+      borderRadius: BorderRadius.circular(8),
+      clipBehavior: Clip.antiAlias,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          InkWell(
+            onTap: () => widget.select(name),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(10, 7, 6, 7),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(Icons.history, size: 16),
+                  const SizedBox(width: 6),
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 175),
+                    child: Text(name, overflow: TextOverflow.ellipsis),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          Tooltip(
+            message: '删除 $name',
+            child: InkWell(
+              onTap: () => widget.removeHistory(name),
+              child: const Padding(
+                padding: EdgeInsets.fromLTRB(4, 7, 8, 7),
+                child: Icon(Icons.close, size: 16),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+
   @override
   Widget build(BuildContext context) {
     final query = widget.query;
@@ -106,7 +148,7 @@ class _CozySearchSuggestionsState extends State<CozySearchSuggestions> {
             shrinkWrap: true,
             padding: const EdgeInsets.symmetric(vertical: 6),
             children: [
-              if (history.isNotEmpty)
+              if (history.isNotEmpty) ...[
                 SingleChildScrollView(
                   scrollDirection: Axis.horizontal,
                   padding: const EdgeInsets.symmetric(horizontal: 12),
@@ -115,21 +157,25 @@ class _CozySearchSuggestionsState extends State<CozySearchSuggestions> {
                       for (final name in history)
                         Padding(
                           padding: const EdgeInsets.only(right: 8),
-                          child: ActionChip(
-                            avatar: const Icon(Icons.history, size: 16),
-                            label: ConstrainedBox(
-                              constraints: const BoxConstraints(maxWidth: 190),
-                              child: Text(
-                                name,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ),
-                            onPressed: () => widget.select(name),
-                          ),
+                          child: _historyChip(theme, name),
                         ),
                     ],
                   ),
                 ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(8, 0, 8, 2),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.end,
+                    children: [
+                      TextButton.icon(
+                        onPressed: widget.clearHistory,
+                        icon: const Icon(Icons.delete_sweep_outlined, size: 16),
+                        label: const Text('删除全部搜索历史'),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 16),
                 child: Row(

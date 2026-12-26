@@ -76,6 +76,71 @@ class _RoomChatState extends State<RoomChat> {
     super.dispose();
   }
 
+  String _blockedMessage(WatchRoom room) => room.guestUnavailable
+      ? '好友片源检查失败，无法进入当前片源，请换一个片源'
+      : '好友片源不匹配，无法进入当前片源，请换一个片源';
+
+  void _switchSource(BuildContext context) {
+    Navigator.of(context).popUntil((route) => route.isFirst);
+  }
+
+  Widget _blockedAlert(WatchRoom room, {required bool overlay}) {
+    final colors = Theme.of(context).colorScheme;
+    final text = _blockedMessage(room);
+    if (overlay) {
+      return Container(
+        margin: const EdgeInsets.only(bottom: 5),
+        padding: const EdgeInsets.fromLTRB(10, 6, 4, 6),
+        decoration: BoxDecoration(
+          color: const Color(0xCCB3261E),
+          borderRadius: BorderRadius.circular(12),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(Icons.warning_amber_rounded, color: Colors.white, size: 17),
+            const SizedBox(width: 6),
+            Flexible(
+              child: Text(
+                text,
+                style: const TextStyle(color: Colors.white, fontSize: 12),
+              ),
+            ),
+            TextButton(
+              onPressed: () => _switchSource(context),
+              style: TextButton.styleFrom(foregroundColor: Colors.white),
+              child: const Text('换片源'),
+            ),
+          ],
+        ),
+      );
+    }
+    return Container(
+      margin: const EdgeInsets.only(bottom: 6),
+      padding: const EdgeInsets.fromLTRB(10, 6, 4, 6),
+      decoration: BoxDecoration(
+        color: colors.errorContainer,
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Row(
+        children: [
+          Icon(Icons.warning_amber_rounded, color: colors.onErrorContainer, size: 18),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Text(
+              text,
+              style: TextStyle(color: colors.onErrorContainer),
+            ),
+          ),
+          TextButton(
+            onPressed: () => _switchSource(context),
+            child: const Text('换片源'),
+          ),
+        ],
+      ),
+    );
+  }
+
   void _send() {
     if (_input.text.trim().isEmpty) return;
     if (!widget.room.chat(_input.text)) {
@@ -273,6 +338,11 @@ class _RoomChatState extends State<RoomChat> {
           top: false,
           child: Column(
             children: [
+              if (room.host && room.guestBlocked)
+                Padding(
+                  padding: const EdgeInsets.only(top: 6),
+                  child: _blockedAlert(room, overlay: false),
+                ),
               if (keyboard == 0)
                 Padding(
                   padding: const EdgeInsets.symmetric(vertical: 6),
@@ -286,7 +356,9 @@ class _RoomChatState extends State<RoomChat> {
                       Expanded(
                         child: Text(
                           room.host
-                              ? room.guestMismatch
+                              ? room.guestUnavailable
+                                    ? '好友片源检查失败'
+                                    : room.guestMismatch
                                     ? '好友片源不匹配'
                                     : room.guestBuffering
                                     ? '等待好友准备'
@@ -341,6 +413,10 @@ class _RoomChatState extends State<RoomChat> {
                       mainAxisSize: MainAxisSize.min,
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
+                        if (room.host && room.guestBlocked)
+                          Flexible(
+                            child: _blockedAlert(room, overlay: true),
+                          ),
                         if (showMessages && room.messages.isNotEmpty)
                           Flexible(
                             child: Container(

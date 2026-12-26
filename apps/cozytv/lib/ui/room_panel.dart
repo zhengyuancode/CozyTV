@@ -106,10 +106,11 @@ class RoomPanel extends StatefulWidget {
 
 class _RoomPanelState extends State<RoomPanel> {
   final input = TextEditingController();
-  bool _matching = false, _joining = false;
+  bool _matching = false;
   bool _wasConnected = false;
   late final room = widget.playback?.room ?? watchRoom;
   String? error;
+  String? _autoMatched;
   bool copied = false;
   late AutoInvite? incoming = widget.incoming;
 
@@ -123,7 +124,8 @@ class _RoomPanelState extends State<RoomPanel> {
   void _changed() {
     if (!room.active) {
       error = null;
-      _matching = _joining = false;
+      _matching = false;
+      _autoMatched = null;
       input.clear();
       copied = false;
     }
@@ -136,14 +138,21 @@ class _RoomPanelState extends State<RoomPanel> {
             Navigator.pop(context);
           }
         });
-      } else {
-        _joining = true;
       }
     }
     _wasConnected = room.connected;
-    if (_joining && room.remote != null) {
-      _joining = false;
-      unawaited(_match());
+    if (!room.host && room.connected && !_matching) {
+      final frame = room.remote;
+      if (frame == null) {
+        _autoMatched = null;
+      } else if (room.viewer == null) {
+        final key =
+            '${room.generation}:${frame.revision}:${frame.target}';
+        if (key != _autoMatched) {
+          _autoMatched = key;
+          unawaited(_match());
+        }
+      }
     }
     if (mounted) setState(() {});
   }
@@ -244,7 +253,7 @@ class _RoomPanelState extends State<RoomPanel> {
       final open =
           lookup == null || frame.target == null || frame.title == '网盘视频'
           ? null
-          : await lookup(frame, active).timeout(const Duration(seconds: 30));
+          : await lookup(frame, active).timeout(roomLookupTimeout);
       if (!mounted || !active()) return;
       if (open != null) {
         Navigator.pop(context, open);
@@ -253,7 +262,10 @@ class _RoomPanelState extends State<RoomPanel> {
       error = roomMismatch;
       room.report(false, false, mismatch: true);
     } catch (_) {
-      if (active()) error = '片源检查失败，请检查网络后重新匹配';
+      if (active()) {
+        error = '片源检查失败，请检查网络后重新匹配';
+        room.report(false, false, unavailable: true);
+      }
     } finally {
       if (mounted && room.generation == session) {
         setState(() => _matching = false);
@@ -277,28 +289,23 @@ class _RoomPanelState extends State<RoomPanel> {
         ),
       ];
     }
-    final frame = widget.playback?.current;
     return [
       if (room.notice != null)
         Text(
           room.notice!,
           style: TextStyle(color: Theme.of(context).colorScheme.primary),
         ),
-      if (frame != null) ...[
-        Text(frame.label, style: Theme.of(context).textTheme.titleMedium),
-        const Text('确认好友后自动匹配同一片源和剧集，双方各自加载视频。'),
-        const SizedBox(height: 12),
-        FilledButton.icon(
-          onPressed: () {
-            if (room.active || widget.playback?.current == null) return;
-            error = null;
-            unawaited(room.createAuto(broadcaster: widget.playback!));
-          },
-          icon: const Icon(Icons.add),
-          label: const Text('创建双人房间'),
-        ),
-      ] else
-        const Text('播放普通片源后可创建房间。网盘视频暂不支持一起看。'),
+      const Text('先创建房间并邀请好友加入，连接后再搜索和播放双方共有的片源。普通片源可用，网盘视频暂不支持一起看。'),
+      const SizedBox(height: 12),
+      FilledButton.icon(
+        onPressed: () {
+          if (room.active) return;
+          error = null;
+          unawaited(room.createAuto());
+        },
+        icon: const Icon(Icons.add),
+        label: const Text('创建双人房间'),
+      ),
       const Divider(height: 28),
       TextField(
         controller: input,
@@ -344,15 +351,37 @@ class _RoomPanelState extends State<RoomPanel> {
       const SizedBox(height: 8),
       if (room.host)
         Text(
-          room.guestMismatch
-              ? '好友片源不匹配，请核对双方启用的普通源'
+          room.guestUnavailable
+              ? '好友片源检查失败，无法进入当前片源，请换一个片源'
+              : room.guestMismatch
+              ? '好友片源不匹配，无法进入当前片源，请换一个片源'
               : room.guestBuffering
               ? '等待好友准备完成'
               : room.guestFollowing
               ? '好友正在跟随你'
               : '等待好友同步',
+          style: room.guestBlocked
+              ? TextStyle(color: Theme.of(context).colorScheme.error)
+              : null,
         ),
-      if (!room.host && frame == null) const Text('等待房主播放…'),
+      if (room.host && !room.peerSourcesReady)
+        const Text('等待好友同步共同片源…（若长时间无响应，请双方更新 CozyTV）'),
+      if (room.peerSourcesReady) ...[
+        Text('双方共有 ${room.sharedSourceKeys.length} 个可用普通片源'),
+        if (room.sharedSourceKeys.isEmpty)
+          const Text('双方没有共同可用的普通片源，请双方启用相同片源后刷新'),
+        if (room.host && room.peerSupportsSources)
+          TextButton(
+            onPressed: () {
+              if (!room.requestRoomSources()) {
+                setState(() => error = '好友尚未同步共同片源');
+              }
+            },
+            child: const Text('刷新共同片源'),
+          ),
+      ],
+      if (!room.host && frame == null)
+        Text(room.hostSelecting ? '房主正在重新选择双方共有的片源…' : '等待房主选择双方共有的片源…'),
       if (!room.host && frame != null) ...[
         Text(
           '房主 · ${frame.label}',
@@ -413,7 +442,11 @@ class _RoomPanelState extends State<RoomPanel> {
               if (room.invite is RoomInvite)
                 const Text('自动中继暂时不可用，已生成直连邀请。建议在同一 Wi-Fi 下使用，异地请稍后重新创建。')
               else
-                const Text('已暂停播放，等待好友加入并准备好。'),
+                Text(
+                  widget.playback?.current == null
+                      ? '等待好友加入房间。连接后返回首页搜索并选择双方共有的片源。'
+                      : '已暂停播放，等待好友加入并准备好。',
+                ),
               FilledButton.icon(
                 onPressed: () async {
                   final invite = room.invite;

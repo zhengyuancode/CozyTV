@@ -25,6 +25,11 @@ bool _clean(String s, int maxLength) =>
     s.length <= maxLength &&
     !s.contains(RegExp(r'[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]'));
 
+const _sourcesCapability = 'room-sources-v1';
+const _maxRoomSourceKeys = 400;
+const _sourceChunkSize = 40;
+final _roomSourceKeyPattern = RegExp(r'^[a-f0-9]{64}$');
+
 String publicRoomTitle(String title) {
   final text = title.trim();
   if (!_clean(text, 100) ||
@@ -163,7 +168,13 @@ class WatchRoom extends ChangeNotifier {
   bool get relayed => _wire?.relayed ?? false;
   AutoRoom? _opening;
   final bool _relayTest;
-  WatchRoom({bool relayOnlyForTest = false}) : _relayTest = relayOnlyForTest;
+  final Duration heartbeatTimeout, awayGrace, pulseInterval;
+  WatchRoom({
+    bool relayOnlyForTest = false,
+    this.heartbeatTimeout = const Duration(seconds: 14),
+    this.awayGrace = const Duration(minutes: 5),
+    this.pulseInterval = const Duration(seconds: 2),
+  }) : _relayTest = relayOnlyForTest;
   final messages = <RoomMessage>[];
   int unread = 0;
   RoomFrame? remote;
@@ -171,16 +182,44 @@ class WatchRoom extends ChangeNotifier {
   int get generation => _generation;
   int guestReady = 0;
   bool guestMismatch = false;
+  // The guest reached this title/source but its source failed a network or
+  // playback check. Hosts keep this separate from a catalog mismatch so the
+  // message can explain why the guest cannot enter.
+  bool guestUnavailable = false;
   bool guestFollowing = false;
   bool guestBuffering = false;
   bool _manualSync = false;
   Timer? _syncCooldown;
 
+  // While the host is between videos the room stays connected. The guest
+  // returns to the lobby and waits for the next frame.
+  bool hostSelecting = false;
+
+  // Source fingerprints are exchanged only after both ends advertise the
+  // capability during the existing handshake. No source URL or name is sent.
+  bool _hostSupportsSources = false;
+  bool _peerSupportsSources = false;
+  bool _localSourcesReady = true;
+  Set<String> _localSources = <String>{};
+  Set<String> _guestSources = <String>{};
+  Set<String> _sharedSources = <String>{};
+  bool _sharedSourcesReady = false;
+  bool? _incomingShared;
+  int _incomingTotal = 0, _incomingPart = 0;
+  final _incomingKeys = <String>{};
+
+  bool get peerSupportsSources =>
+      host ? _peerSupportsSources : _hostSupportsSources;
+  bool get peerSourcesReady => _sharedSourcesReady;
+  Set<String> get sharedSourceKeys => Set.unmodifiable(_sharedSources);
+
+  bool get guestBlocked => guestMismatch || guestUnavailable;
+
   bool get canSync =>
       connected &&
       _syncCooldown == null &&
       (host
-          ? guestFollowing && !guestMismatch && _broadcaster is RoomSyncHost
+          ? guestFollowing && !guestBlocked && _broadcaster is RoomSyncHost
           : viewer != null && _manualSync && remote != null);
 
   bool requestSync() {
@@ -207,6 +246,9 @@ class WatchRoom extends ChangeNotifier {
   int _lastSeen = 0, _lastSent = -1000;
   int? _ping;
   int _remoteChats = 0;
+  bool _background = false;
+  bool _peerAway = false;
+  int _peerAwaySince = 0;
   bool panelOpen = false;
 
   void _until(int seconds, String message) {
@@ -220,6 +262,8 @@ class WatchRoom extends ChangeNotifier {
     notice = null;
     host = hosting;
     _broadcaster = hosting ? broadcaster : null;
+    hostSelecting = hosting && broadcaster == null;
+    _resetSourceExchange();
     _clock
       ..reset()
       ..start();
@@ -227,6 +271,119 @@ class WatchRoom extends ChangeNotifier {
     final id = ++_generation;
     notifyListeners();
     return id;
+  }
+
+  void _resetSourceExchange() {
+    _background = false;
+    _peerAway = false;
+    _peerAwaySince = 0;
+    _hostSupportsSources = false;
+    _peerSupportsSources = false;
+    _guestSources = <String>{};
+    _sharedSources = <String>{};
+    _sharedSourcesReady = false;
+    _incomingShared = null;
+    _incomingTotal = _incomingPart = 0;
+    _incomingKeys.clear();
+  }
+
+  bool attachBroadcaster(Object broadcaster) {
+    if (!active || !host) return false;
+    if (_broadcaster case final previous? when !identical(previous, broadcaster)) {
+      detachBroadcaster(previous, lobby: false);
+    }
+    _broadcaster = broadcaster;
+    hostSelecting = false;
+    _resetGuestStatus();
+    notifyListeners();
+    return true;
+  }
+
+  void detachBroadcaster(Object broadcaster, {bool lobby = true}) {
+    if (!isBroadcaster(broadcaster)) return;
+    _broadcaster = null;
+    _resetGuestStatus();
+    if (lobby) {
+      hostSelecting = true;
+      if (connected && _peerSupportsSources) _wire?.send({'op': 'lobby'});
+    }
+    notifyListeners();
+  }
+
+  void _resetGuestStatus() {
+    guestReady = 0;
+    guestMismatch = false;
+    guestUnavailable = false;
+    guestFollowing = false;
+    guestBuffering = false;
+  }
+
+  void setLocalSourceKeys(Iterable<String> keys, {bool ready = true}) {
+    var next = keys.where(_roomSourceKeyPattern.hasMatch).toSet();
+    if (next.length > _maxRoomSourceKeys) {
+      next = (next.toList()..sort()).take(_maxRoomSourceKeys).toSet();
+    }
+    final changed =
+        ready != _localSourcesReady ||
+        next.length != _localSources.length ||
+        !_localSources.containsAll(next);
+    _localSources = next;
+    _localSourcesReady = ready;
+    if (!changed) return;
+    if (host) {
+      if (_peerSupportsSources) {
+        _recomputeSharedSources();
+        _sendSharedSources();
+      }
+      notifyListeners();
+      return;
+    }
+    if (_sharedSourcesReady) {
+      _sharedSources = <String>{};
+      _sharedSourcesReady = false;
+    }
+    if (connected && ready) _sendLocalSources();
+    notifyListeners();
+  }
+
+  bool requestRoomSources() {
+    if (!connected || !host || !_peerSupportsSources) return false;
+    _wire?.send({'op': 'sources', 'request': true});
+    return true;
+  }
+
+  void _recomputeSharedSources() {
+    _sharedSources = _localSourcesReady
+        ? _localSources.intersection(_guestSources)
+        : <String>{};
+  }
+
+  void _sendLocalSources() {
+    if (!connected || host || !_hostSupportsSources || !_localSourcesReady) {
+      return;
+    }
+    _sendSourceList(_localSources, shared: false);
+  }
+
+  void _sendSharedSources() {
+    if (!connected || !host || !_peerSupportsSources) return;
+    _sendSourceList(_sharedSources, shared: true);
+  }
+
+  void _sendSourceList(Set<String> keys, {required bool shared}) {
+    final list = keys.toList()..sort();
+    final total = max(1, (list.length / _sourceChunkSize).ceil());
+    for (var part = 0; part < total; part++) {
+      final start = part * _sourceChunkSize;
+      final end = min(list.length, start + _sourceChunkSize);
+      _wire?.send({
+        'op': 'sources',
+        'part': part,
+        'total': total,
+        'keys': list.sublist(start, end),
+        if (shared) 'shared': true,
+      });
+    }
   }
 
   Future<void> create(
@@ -250,7 +407,7 @@ class WatchRoom extends ChangeNotifier {
     }
   }
 
-  Future<void> createAuto({required Object broadcaster}) async {
+  Future<void> createAuto({Object? broadcaster}) async {
     final id = _begin(true, broadcaster);
     final server = _opening = AutoRoom(relayOnlyForTest: _relayTest);
     try {
@@ -303,7 +460,11 @@ class WatchRoom extends ChangeNotifier {
           wire.pairingCode ??
           Random.secure().nextInt(1000000).toString().padLeft(6, '0');
       _until(90, '等待确认超时，邀请已失效');
-      wire.send({'op': 'check', if (wire.pairingCode == null) 'code': code});
+      wire.send({
+        'op': 'check',
+        if (wire.pairingCode == null) 'code': code,
+        'caps': const [_sourcesCapability],
+      });
       notifyListeners();
     });
     notifyListeners();
@@ -351,11 +512,22 @@ class WatchRoom extends ChangeNotifier {
     _wire!.authenticated();
     _lastSeen = _clock.elapsedMilliseconds;
     var lastRelay = relayed;
-    _pulse = Timer.periodic(const Duration(seconds: 2), (_) {
+    _pulse = Timer.periodic(pulseInterval, (_) {
       final now = _clock.elapsedMilliseconds;
-      if (now - _lastSeen > 14000) {
-        end('连接中断，房间已关闭');
-        return;
+      // A suspended app cannot answer pings. Keep the room while it is in the
+      // background and let the peer use the explicit away/back signal instead
+      // of the normal heartbeat deadline. If timers still run (e.g. a hidden
+      // desktop window), keep refreshing the away signal.
+      if (!_background) {
+        if (_peerAway) {
+          if (now - _peerAwaySince > awayGrace.inMilliseconds) {
+            end('连接中断，房间已关闭');
+            return;
+          }
+        } else if (now - _lastSeen > heartbeatTimeout.inMilliseconds) {
+          end('连接中断，房间已关闭');
+          return;
+        }
       }
       if (lastRelay != relayed) {
         lastRelay = relayed;
@@ -364,8 +536,19 @@ class WatchRoom extends ChangeNotifier {
       _remoteChats = 0;
       if (_ping != null) return;
       _ping = now;
-      _wire?.send({'op': 'ping', 'at': now});
+      _wire?.send({
+        'op': 'ping',
+        'at': now,
+        if (_background) 'away': true,
+      });
     });
+    if (host && _peerSupportsSources) {
+      // Reverse invitation: the guest advertised the capability in its check,
+      // so prompt it once; normal rooms get the guest's list unsolicited.
+      _wire?.send({'op': 'sources', 'request': true});
+    } else if (!host && _hostSupportsSources) {
+      _sendLocalSources();
+    }
     notifyListeners();
   }
 
@@ -378,6 +561,16 @@ class WatchRoom extends ChangeNotifier {
           op == 'check' &&
           check is String &&
           RegExp(r'^\d{6}$').hasMatch(check)) {
+        final caps = p['caps'];
+        if (caps is List && caps.contains(_sourcesCapability)) {
+          // In a reverse invitation the joining host receives the guest's
+          // check, otherwise only the guest receives the host's check.
+          if (host) {
+            _peerSupportsSources = true;
+          } else {
+            _hostSupportsSources = true;
+          }
+        }
         code = check;
         _wire!.authenticated();
         phase = RoomPhase.waiting;
@@ -390,12 +583,26 @@ class WatchRoom extends ChangeNotifier {
       }
       return;
     }
+    // Any authenticated packet proves the peer is still present; a resumed
+    // app can answer the other side's next ping without a stale timer ending
+    // the room.
+    _lastSeen = now;
     if (op == 'ping' && p['at'] is int) {
+      final away = p['away'] == true;
+      if (away) {
+        _peerAwaySince = now;
+        _peerAway = true;
+      } else {
+        _peerAway = false;
+      }
       _wire?.send({'op': 'pong', 'at': p['at']});
-    } else if (op == 'pong' && _ping != null && p['at'] == _ping) {
-      _lastSeen = now;
-      delayMs = ((now - _ping!) ~/ 2).clamp(0, 500);
-      _ping = null;
+    } else if (op == 'pong') {
+      // A stale pong (e.g. one sent just before the peer went to the
+      // background) is harmless; ignore it instead of dropping the room.
+      if (_ping != null && p['at'] == _ping) {
+        delayMs = ((now - _ping!) ~/ 2).clamp(0, 500);
+        _ping = null;
+      }
     } else if (op == 'chat' &&
         p['text'] is String &&
         _clean(p['text'], 300) &&
@@ -408,19 +615,39 @@ class WatchRoom extends ChangeNotifier {
         return;
       }
       _manualSync = p['manual'] == true;
+      hostSelecting = false;
       remote = frame;
+      notifyListeners();
+    } else if (op == 'sources') {
+      _receiveSources(p);
+    } else if (!host && op == 'lobby' && p.length == 1) {
+      hostSelecting = true;
+      remote = null;
+      _manualSync = false;
       notifyListeners();
     } else if (host && op == 'resync' && p['sync'] is int && p.length == 2) {
       // Ignore requests overtaken by a seek, episode change or another tap.
       if (_broadcaster case final RoomSyncHost source) {
         if (p['sync'] == source.syncRound) requestSync();
       }
+    } else if (op == 'bye' && p.length == 1) {
+      // The peer closed the room or left the app. End immediately instead of
+      // waiting for the heartbeat timeout, and never echo another bye back.
+      _finish(
+        host ? '好友已退出，房间已解散' : '房主已解散房间',
+        notifyPeer: false,
+      );
     } else if (host &&
         op == 'guest' &&
         p['follow'] is bool &&
         p['wait'] is bool) {
       final ready = p['ready'] ?? 0;
-      if (ready is! int || ready < 0 || ready > 2147483647) {
+      final mismatch = p['mismatch'], unavailable = p['unavailable'];
+      if (ready is! int ||
+          ready < 0 ||
+          ready > 2147483647 ||
+          (mismatch != null && mismatch is! bool) ||
+          (unavailable != null && unavailable is! bool)) {
         end('准备状态无效，已断开');
         return;
       }
@@ -429,7 +656,8 @@ class WatchRoom extends ChangeNotifier {
         return;
       }
       guestReady = p['follow'] && !p['wait'] ? ready : 0;
-      guestMismatch = p['mismatch'] == true;
+      guestMismatch = mismatch == true;
+      guestUnavailable = unavailable == true;
 
       guestFollowing = p['follow'];
       guestBuffering = p['wait'];
@@ -437,6 +665,92 @@ class WatchRoom extends ChangeNotifier {
     } else {
       end('收到不支持的消息，已断开');
     }
+  }
+
+  void _receiveSources(RoomPacket p) {
+    void invalid() => end('收到无效的片源信息，已断开');
+    if (p.length == 2 && p['request'] == true) {
+      if (host) {
+        invalid();
+        return;
+      }
+      // Only a peer that proved the capability sends this request, so a
+      // reverse-invitation guest can now send its own list safely.
+      _hostSupportsSources = true;
+      _sendLocalSources();
+      return;
+    }
+    final shared = p['shared'];
+    if (shared != null && shared is! bool) {
+      invalid();
+      return;
+    }
+    final isShared = shared == true;
+    // Host receives the guest's full list; guest receives the host's matching
+    // subset. A packet in the wrong direction is not valid.
+    if (host == isShared) {
+      invalid();
+      return;
+    }
+    final keys = p['keys'], part = p['part'], total = p['total'];
+    final maxChunks = (_maxRoomSourceKeys / _sourceChunkSize).ceil();
+    if (keys is! List ||
+        part is! int ||
+        total is! int ||
+        total < 1 ||
+        total > maxChunks ||
+        part < 0 ||
+        part >= total ||
+        keys.length > _sourceChunkSize ||
+        p.length != (isShared ? 5 : 4)) {
+      invalid();
+      return;
+    }
+    final chunk = <String>[];
+    for (final key in keys) {
+      if (key is! String ||
+          !_roomSourceKeyPattern.hasMatch(key) ||
+          chunk.contains(key)) {
+        invalid();
+        return;
+      }
+      chunk.add(key);
+    }
+    if (part == 0) {
+      _incomingShared = isShared;
+      _incomingTotal = total;
+      _incomingPart = 0;
+      _incomingKeys.clear();
+    }
+    if (_incomingShared != isShared ||
+        _incomingTotal != total ||
+        _incomingPart != part) {
+      invalid();
+      return;
+    }
+    for (final key in chunk) {
+      if (!_incomingKeys.add(key) || _incomingKeys.length > _maxRoomSourceKeys) {
+        invalid();
+        return;
+      }
+    }
+    _incomingPart++;
+    if (_incomingPart != total) return;
+    final received = Set<String>.from(_incomingKeys);
+    _incomingShared = null;
+    _incomingTotal = _incomingPart = 0;
+    _incomingKeys.clear();
+    _sharedSourcesReady = true;
+    if (isShared) {
+      _sharedSources = received;
+      notifyListeners();
+      return;
+    }
+    _peerSupportsSources = true;
+    _guestSources = received;
+    _recomputeSharedSources();
+    _sendSharedSources();
+    notifyListeners();
   }
 
   void publish(Object sender, RoomFrame frame) {
@@ -451,6 +765,7 @@ class WatchRoom extends ChangeNotifier {
     bool following,
     bool buffering, {
     bool mismatch = false,
+    bool unavailable = false,
     int ready = 0,
   }) {
     if (connected && !host) {
@@ -460,6 +775,7 @@ class WatchRoom extends ChangeNotifier {
         'ready': ready,
         'wait': buffering,
         if (mismatch) 'mismatch': true,
+        if (unavailable) 'unavailable': true,
       });
     }
   }
@@ -488,7 +804,29 @@ class WatchRoom extends ChangeNotifier {
     notifyListeners();
   }
 
-  void end([String? reason]) {
+  // Called from the app lifecycle observer. Backgrounding must not close the
+  // room; tell the peer to pause the normal heartbeat deadline until resume.
+  // Old peers simply ignore the extra field in the existing ping packet.
+  void setBackground(bool value) {
+    if (_background == value || !connected) return;
+    _background = value;
+    final now = _clock.elapsedMilliseconds;
+    _lastSeen = now;
+    _ping = null;
+    _wire?.send({'op': 'ping', 'at': now, 'away': value});
+    notifyListeners();
+  }
+
+  @visibleForTesting
+  void stopHeartbeatForTest() {
+    _pulse?.cancel();
+    _pulse = null;
+  }
+
+  void end([String? reason]) => _finish(reason, notifyPeer: true);
+
+  void _finish(String? reason, {required bool notifyPeer}) {
+    final wasConnected = phase == RoomPhase.connected;
     _generation++;
     _timeout?.cancel();
     _pulse?.cancel();
@@ -503,6 +841,9 @@ class WatchRoom extends ChangeNotifier {
     final wire = _wire;
     _wire = null;
     wire?.disconnected = null;
+    if (notifyPeer && wasConnected && wire != null) {
+      wire.send({'op': 'bye'});
+    }
     wire?.close();
     messages.clear();
     code = null;
@@ -511,7 +852,9 @@ class WatchRoom extends ChangeNotifier {
     _broadcaster = viewer = null;
     guestReady = unread = delayMs = _remoteChats = 0;
     _lastSent = -1000;
-    guestMismatch = guestFollowing = guestBuffering = host = false;
+    guestMismatch = guestUnavailable = guestFollowing = guestBuffering = host = false;
+    hostSelecting = false;
+    _resetSourceExchange();
     phase = RoomPhase.idle;
     notice = reason;
     notifyListeners();

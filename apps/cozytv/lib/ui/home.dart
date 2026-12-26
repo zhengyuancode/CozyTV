@@ -11,6 +11,7 @@ import '../engine/watch_room.dart';
 import '../engine/ali_share.dart';
 import '../engine/cloud_catalog.dart';
 import '../engine/cloud_index.dart';
+import '../engine/content_safety.dart';
 import '../engine/douban_posters.dart';
 import '../engine/douban_recommendations.dart';
 import '../engine/global_search.dart';
@@ -58,7 +59,7 @@ class CozyHome extends StatefulWidget {
   State<CozyHome> createState() => _CozyHomeState();
 }
 
-class _CozyHomeState extends State<CozyHome> {
+class _CozyHomeState extends State<CozyHome> with WidgetsBindingObserver {
   late final _engine = widget.engine ?? CozyHttpEngine();
   late final _recommendations =
       widget.recommendations ?? CozyDoubanRecommendations();
@@ -101,12 +102,159 @@ class _CozyHomeState extends State<CozyHome> {
   bool _managing = false;
   bool _showOtherResults = false;
   bool _preferCloudResults = false;
+  bool _sourcesLoaded = false;
+  bool _catalogLoaded = false;
+  bool _handlingRoom = false;
+  bool _roomWasActive = false;
+  String? _roomUiKey;
+  String? _roomSearchKey;
+  String? _guestMatchKey;
+  bool _guestMatching = false;
   final _unavailableShares = <String>{};
   int _request = 0;
   int _recommendationRequest = 0;
   int _requestedPage = 1;
 
   StreamSubscription<String>? _roomLinks;
+
+  // Advertise only sources the local search would actually use. A paused
+  // source (too many failed checks) is hidden on this device, so the host
+  // must not pick it or the guest can neither search nor match it.
+  Iterable<CozySource> get _roomEligibleSources => _catalog
+      .searchSources(_sources)
+      .where((s) => cozySourceNameSafety(s) == null && allowsRoomSource(s));
+
+  Iterable<CozySource> get _activeSearchSources {
+    final base = _catalog
+        .searchSources(_sources)
+        .where((s) => cozySourceNameSafety(s) == null);
+    if (!watchRoom.active ||
+        !watchRoom.host ||
+        !watchRoom.peerSupportsSources) {
+      return base;
+    }
+    final shared = watchRoom.sharedSourceKeys;
+    return base.where(
+      (source) =>
+          allowsRoomSource(source) && shared.contains(roomSourceKey(source)),
+    );
+  }
+
+  String get _roomScopeKey {
+    if (!watchRoom.active ||
+        !watchRoom.host ||
+        !watchRoom.peerSupportsSources) {
+      return 'all';
+    }
+    final keys = watchRoom.sharedSourceKeys.toList()..sort();
+    return 'room:${watchRoom.peerSourcesReady}:${keys.join(",")}';
+  }
+
+  String get _roomUiSignature {
+    final room = watchRoom;
+    final shared = room.sharedSourceKeys.toList()..sort();
+    return [
+      room.phase.name,
+      room.host,
+      room.connected,
+      room.hostSelecting,
+      room.peerSourcesReady,
+      room.peerSupportsSources,
+      shared.join(','),
+      room.remote != null,
+      room.guestBlocked,
+      room.guestUnavailable,
+      room.notice,
+    ].join('|');
+  }
+
+  void _syncRoomSources() {
+    if (!_sourcesLoaded || !_catalogLoaded) return;
+    final keys = _roomEligibleSources.map(roomSourceKey).toSet();
+    watchRoom.setLocalSourceKeys(keys);
+  }
+
+  void _onRoomChanged() {
+    if (!mounted || _handlingRoom) return;
+    _handlingRoom = true;
+    try {
+      final active = watchRoom.active;
+      if (_roomWasActive &&
+          !active &&
+          watchRoom.notice != null &&
+          ModalRoute.of(context)?.isCurrent == true) {
+        _message(watchRoom.notice!);
+      }
+      _roomWasActive = active;
+      _syncRoomSources();
+      final signature = _roomUiSignature;
+      if (signature != _roomUiKey) {
+        _roomUiKey = signature;
+        setState(() {});
+      }
+      final scope = _roomScopeKey;
+      if (scope != _roomSearchKey) {
+        _roomSearchKey = scope;
+        final run = _searchRun;
+        if (run != null && _search.text.trim().isNotEmpty) {
+          _startSearch(_search.text.trim(), suggestSimilar: run.suggestSimilar);
+        }
+      }
+      _maybeMatchGuestRoom();
+    } finally {
+      _handlingRoom = false;
+    }
+  }
+
+  void _maybeMatchGuestRoom() {
+    if (!mounted ||
+        watchRoom.panelOpen ||
+        watchRoom.host ||
+        !watchRoom.connected) {
+      return;
+    }
+    final frame = watchRoom.remote;
+    if (frame == null || frame.target == null || watchRoom.hostSelecting) {
+      _guestMatchKey = null;
+      return;
+    }
+    if (watchRoom.viewer != null || _guestMatching) return;
+    if (ModalRoute.of(context)?.isCurrent != true) return;
+    final key = '${watchRoom.generation}:${frame.revision}:${frame.target}';
+    if (_guestMatchKey == key) return;
+    _guestMatchKey = key;
+    _guestMatching = true;
+    unawaited(_matchGuestRoom(frame, key));
+  }
+
+  Future<void> _matchGuestRoom(RoomFrame frame, String key) async {
+    final generation = watchRoom.generation;
+    final target = frame.target;
+    bool active() =>
+        mounted &&
+        watchRoom.connected &&
+        !watchRoom.host &&
+        !watchRoom.hostSelecting &&
+        watchRoom.generation == generation &&
+        watchRoom.remote?.target == target &&
+        watchRoom.viewer == null;
+    try {
+      final open = await _roomLookup(frame, active).timeout(roomLookupTimeout);
+      if (!mounted || !active()) return;
+      if (open != null) {
+        open();
+      } else {
+        watchRoom.report(false, false, mismatch: true);
+      }
+    } catch (_) {
+      if (mounted && active()) {
+        watchRoom.report(false, false, unavailable: true);
+        _message('片源检查失败，请检查网络后重新匹配');
+      }
+    } finally {
+      _guestMatching = false;
+    }
+  }
 
   Future<VoidCallback?> _roomLookup(
     RoomFrame frame,
@@ -119,7 +267,7 @@ class _CozyHomeState extends State<CozyHome> {
     await _catalogReady;
     if (!mounted || !active()) return null;
     final selection = await findRoomSelection(
-      sources: _catalog.configuredSources(_sources).where(_catalog.enabled),
+      sources: _catalog.searchSources(_sources),
       engineFor: (source) => _catalog.engineFor(source, _engine),
       title: frame.title,
       target: target,
@@ -135,22 +283,28 @@ class _CozyHomeState extends State<CozyHome> {
         return;
       }
       _searchFocus.unfocus();
+      final navigator = Navigator.of(context);
+      navigator.popUntil((route) => route.isFirst);
       unawaited(
-        Navigator.of(context).push<bool>(
-          MaterialPageRoute(
-            builder: (_) => CozyWatch(
-              engine: _catalog.engineFor(selection.source, _engine),
-              source: selection.source,
-              video: selection.video,
-              roomLookup: _roomLookup,
-              roomStart: (
-                selection: selection,
-                generation: generation,
-                target: target,
+        navigator
+            .push<bool>(
+              MaterialPageRoute(
+                builder: (_) => CozyWatch(
+                  engine: _catalog.engineFor(selection.source, _engine),
+                  source: selection.source,
+                  video: selection.video,
+                  roomLookup: _roomLookup,
+                  roomStart: (
+                    selection: selection,
+                    generation: generation,
+                    target: target,
+                  ),
+                ),
               ),
-            ),
-          ),
-        ),
+            )
+            .whenComplete(() {
+              if (mounted) _maybeMatchGuestRoom();
+            }),
       );
     };
   }
@@ -158,13 +312,20 @@ class _CozyHomeState extends State<CozyHome> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _roomWasActive = watchRoom.active;
+    watchRoom.addListener(_onRoomChanged);
     _roomLinks = widget.roomLinks?.listen((link) {
       if (!mounted || watchRoom.active || watchRoom.panelOpen) return;
       unawaited(showWatchRoom(context, lookup: _roomLookup, external: link));
     }, onError: (Object _) {});
     _sourcesReady = _restoreSources();
     _catalogReady = SharedPreferences.getInstance().then((prefs) {
-      if (mounted) _catalog.restore(prefs.getString(_catalogKey));
+      if (mounted) {
+        _catalog.restore(prefs.getString(_catalogKey));
+        setState(() => _catalogLoaded = true);
+        _syncRoomSources();
+      }
       return prefs;
     });
     _historyReady = SharedPreferences.getInstance().then((prefs) {
@@ -192,8 +353,16 @@ class _CozyHomeState extends State<CozyHome> {
                       CozySource.fromJson(Map<String, dynamic>.from(entry)),
                 )
                 .toList();
-      if (mounted) setState(() => _sources = sources);
+      if (mounted) {
+        setState(() {
+          _sources = sources;
+          _sourcesLoaded = true;
+        });
+        _syncRoomSources();
+      }
     } catch (error) {
+      if (mounted) setState(() => _sourcesLoaded = true);
+      _syncRoomSources();
       _message('读取内容源失败，请到源管理检查：$error');
     }
   }
@@ -365,57 +534,14 @@ class _CozyHomeState extends State<CozyHome> {
         .catchError((Object _) => _message('搜索历史保存失败'));
   }
 
-  Future<void> _showHistory() async {
-    await _historyReady;
-    if (!mounted) return;
-    final query = await showDialog<String>(
-      context: context,
-      builder: (context) => StatefulBuilder(
-        builder: (context, update) => AlertDialog(
-          title: const Text('搜索历史'),
-          content: SizedBox(
-            width: 450,
-            height: 320,
-            child: _history.isEmpty
-                ? const Center(child: Text('暂无搜索历史'))
-                : ListView(
-                    children: [
-                      for (final term in _history)
-                        ListTile(
-                          title: Text(term),
-                          onTap: () => Navigator.pop(context, term),
-                          trailing: IconButton(
-                            tooltip: '删除 $term',
-                            icon: const Icon(Icons.close),
-                            onPressed: () => update(
-                              () => _saveHistory(
-                                _history
-                                    .where((entry) => entry != term)
-                                    .toList(),
-                              ),
-                            ),
-                          ),
-                        ),
-                    ],
-                  ),
-          ),
-          actions: [
-            if (_history.isNotEmpty)
-              TextButton(
-                onPressed: () => update(() => _saveHistory([])),
-                child: const Text('清空历史'),
-              ),
-            TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: const Text('关闭'),
-            ),
-          ],
-        ),
-      ),
-    );
-    if (!mounted || query == null) return;
-    _search.text = query;
-    await _submitSearch();
+  void _removeHistory(String term) {
+    if (!_history.contains(term)) return;
+    _saveHistory(_history.where((entry) => entry != term).toList());
+  }
+
+  void _clearHistory() {
+    if (_history.isEmpty) return;
+    _saveHistory([]);
   }
 
   void _startSearch(String query, {required bool suggestSimilar}) {
@@ -424,7 +550,7 @@ class _CozyHomeState extends State<CozyHome> {
     _searchRun?.cancel();
     final run = _globalSearch.create(
       query,
-      _catalog.searchSources(_sources).toList(),
+      _activeSearchSources.toList(),
       suggestSimilar: suggestSimilar,
       filterTitles: true,
       onChanged: () {
@@ -510,6 +636,16 @@ class _CozyHomeState extends State<CozyHome> {
         _message('原片源已停用或移除，请在源管理中恢复');
         return;
       }
+      if (watchRoom.active && !watchRoom.host) {
+        _message('房间中由房主选择影片，请等待房主选片');
+        return;
+      }
+      if (watchRoom.active && !_roomAllowsSource(source)) {
+        _message(
+          watchRoom.peerSourcesReady ? '该片源不在双方共有的普通片源中' : '等待好友同步共同片源后再选片',
+        );
+        return;
+      }
       final direct = record.data['direct'];
       CozyVideo? video;
       if (direct is String && !_catalog.owns(source)) {
@@ -544,11 +680,31 @@ class _CozyHomeState extends State<CozyHome> {
     }
   }
 
+  bool _roomAllowsSource(CozySource source) {
+    if (!watchRoom.active ||
+        !watchRoom.host ||
+        !watchRoom.peerSupportsSources) {
+      return true;
+    }
+    return watchRoom.peerSourcesReady &&
+        watchRoom.sharedSourceKeys.contains(roomSourceKey(source));
+  }
+
   Future<void> _open(
     CozySearchHit hit, {
     bool fromVariants = false,
     WatchEntry? history,
   }) async {
+    if (watchRoom.active && !watchRoom.host) {
+      _message('房间中由房主选择影片，请等待房主选片');
+      return;
+    }
+    if (watchRoom.active && !_roomAllowsSource(hit.source)) {
+      _message(
+        watchRoom.peerSourcesReady ? '该片源不在双方共有的普通片源中' : '等待好友同步共同片源后再选片',
+      );
+      return;
+    }
     Widget? switchLine(BuildContext route) => fromVariants
         ? TextButton(
             onPressed: () => Navigator.of(route).pop(),
@@ -580,6 +736,7 @@ class _CozyHomeState extends State<CozyHome> {
         builder: (route) => CozyWatch(
           history: history,
           roomLookup: _roomLookup,
+          roomHost: watchRoom.active && watchRoom.host,
           engine: _catalog.engineFor(hit.source, _engine),
           source: hit.source,
           video: hit.video,
@@ -1046,7 +1203,8 @@ class _CozyHomeState extends State<CozyHome> {
 
   void _includeVerifiedSources() {
     if (!mounted || _managing) return;
-    unawaited(_searchRun?.addSources(_catalog.searchSources(_sources)));
+    final sources = _activeSearchSources;
+    unawaited(_searchRun?.addSources(sources));
   }
 
   Future<List<CozyCatalogUpdate>> _updateCatalog() async {
@@ -1066,6 +1224,7 @@ class _CozyHomeState extends State<CozyHome> {
   Future<void> _checkCatalogSilently() async {
     try {
       await _updateCatalog();
+      _syncRoomSources();
       _includeVerifiedSources();
     } catch (_) {
       // Searching can continue with the bundled and last verified addresses.
@@ -1104,8 +1263,25 @@ class _CozyHomeState extends State<CozyHome> {
   );
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // Switching to the background must keep the room alive. Announce the
+    // suspension so the peer pauses its heartbeat deadline, and only end on
+    // an actual engine detach / process teardown.
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden) {
+      watchRoom.setBackground(true);
+    } else if (state == AppLifecycleState.resumed) {
+      watchRoom.setBackground(false);
+    } else if (state == AppLifecycleState.detached && watchRoom.active) {
+      watchRoom.end('已退出应用，房间已关闭');
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     unawaited(_roomLinks?.cancel());
+    watchRoom.removeListener(_onRoomChanged);
     if (watchRoom.active) watchRoom.end();
     ++_request;
     ++_recommendationRequest;
@@ -1118,6 +1294,51 @@ class _CozyHomeState extends State<CozyHome> {
     if (widget.cloudPosters == null) _cloudPosters.close();
     if (widget.drive == null) _drive.close();
     super.dispose();
+  }
+
+  Widget _roomBanner() {
+    final room = watchRoom;
+    final String status;
+    if (!room.connected) {
+      status = room.phase == RoomPhase.inviting ? '等待好友加入房间…' : '正在建立一起看连接…';
+    } else if (room.host) {
+      if (!room.peerSourcesReady) {
+        status = '已连接，正在同步双方的共同片源…';
+      } else if (room.sharedSourceKeys.isEmpty) {
+        status = '双方没有共同可用的普通片源，请在源管理中启用相同片源';
+      } else if (room.hostSelecting || room.remote == null) {
+        status = '已连接 · 双方共有 ${room.sharedSourceKeys.length} 个普通片源，搜索并选择影片';
+      } else {
+        status = '正在一起看 · 双方共有 ${room.sharedSourceKeys.length} 个普通片源';
+      }
+    } else {
+      final frame = room.remote;
+      if (frame == null || room.hostSelecting) {
+        status = room.hostSelecting
+            ? '房主正在重新选择双方共有的片源…'
+            : '已加入房间，等待房主选择双方共有的片源…';
+      } else {
+        status = '房主选择了《${frame.title}》，正在匹配本机片源…';
+      }
+    }
+    return Material(
+      color: Theme.of(context).colorScheme.secondaryContainer,
+      borderRadius: BorderRadius.circular(10),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 6, 6, 6),
+        child: Row(
+          children: [
+            const Icon(Icons.people_outline, size: 18),
+            const SizedBox(width: 8),
+            Expanded(child: Text(status)),
+            TextButton(
+              onPressed: () => showWatchRoom(context, lookup: _roomLookup),
+              child: const Text('打开房间'),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   Widget _searchField() => Focus(
@@ -1177,6 +1398,8 @@ class _CozyHomeState extends State<CozyHome> {
             _search.text = term;
             _submitSearch();
           },
+          removeHistory: _removeHistory,
+          clearHistory: _clearHistory,
         ),
       );
     },
@@ -1216,11 +1439,7 @@ class _CozyHomeState extends State<CozyHome> {
                   )
                 : const Icon(Icons.ondemand_video),
           ),
-          IconButton(
-            tooltip: '搜索历史',
-            onPressed: _showHistory,
-            icon: const Icon(Icons.history),
-          ),
+          RoomButton(lookup: _roomLookup),
           TextButton.icon(
             onPressed: _manageSources,
             icon: const Icon(Icons.settings_input_component),
@@ -1271,6 +1490,10 @@ class _CozyHomeState extends State<CozyHome> {
                         : '普通源和网盘源分开展示，数量按合并后的影片卡片计算。',
                   ),
                   const SizedBox(height: 16),
+                ],
+                if (watchRoom.active) ...[
+                  _roomBanner(),
+                  const SizedBox(height: 10),
                 ],
                 Row(
                   key: const ValueKey('search-row'),
