@@ -32,6 +32,7 @@ Uint8List _zipBytes({Map<String, String> extra = const {}}) {
     'CozyTV.exe': 'MZ',
     'uninstall.exe': 'MZ',
     'updater.exe': 'MZ',
+    'irohdart_ffi.dll': 'MZ',
     'data/app.so': 'app',
     'data/icudtl.dat': 'icu',
     'data/flutter_assets/FontManifest.json': '{}',
@@ -118,6 +119,7 @@ void main() {
     write('CozyTV.exe');
     write('uninstall.exe');
     write('updater.exe');
+    write('irohdart_ffi.dll');
     write('data/app.so');
     write('data/icudtl.dat');
     write('data/flutter_assets/FontManifest.json');
@@ -125,6 +127,13 @@ void main() {
 
     File('${staging.path}/data/app.so').deleteSync();
     expect(validateCozyWindowsUpdateStaging(staging), contains('app.so'));
+    File('${staging.path}/data/app.so').writeAsStringSync('x');
+    File('${staging.path}/irohdart_ffi.dll').deleteSync();
+    expect(
+      validateCozyWindowsUpdateStaging(staging),
+      contains(cozyIrohLibraryFileName),
+    );
+    File('${staging.path}/irohdart_ffi.dll').writeAsStringSync('x');
     File('${staging.path}/updater.exe').deleteSync();
     expect(
       validateCozyWindowsUpdateStaging(staging),

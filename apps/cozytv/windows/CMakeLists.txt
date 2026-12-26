@@ -107,6 +107,46 @@ install(FILES "${AOT_LIBRARY}" DESTINATION "${INSTALL_BUNDLE_DATA_DIR}"
   CONFIGURATIONS Profile;Release
   COMPONENT Runtime)
 
+# Watch rooms use the signed iroh native library. Keep the version and hashes
+# in sync with pubspec.yaml (iroh_quic), tool/irohdart_ffi.podspec and the
+# Windows assets in https://github.com/snowpinelabs/iroh_dart/releases/tag/v1.7.0.
+set(COZYTV_IROH_VERSION "1.7.0")
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(ARM64|arm64|aarch64)$" OR CMAKE_GENERATOR_PLATFORM MATCHES "^(ARM64|arm64)$")
+  set(COZYTV_IROH_TRIPLE "aarch64-pc-windows-msvc")
+  set(COZYTV_IROH_SHA256 "d75a4e48eee90951d0776bdd7cc294237baca5c896a44f057be2decc4ded7e54")
+else()
+  set(COZYTV_IROH_TRIPLE "x86_64-pc-windows-msvc")
+  set(COZYTV_IROH_SHA256 "d3d8fa1e4adaea5f3b881945724fb29f98ced8bbbb185a6fbe0d2f7773478bc2")
+endif()
+set(COZYTV_IROH_DLL "${CMAKE_BINARY_DIR}/irohdart_ffi-${COZYTV_IROH_TRIPLE}.dll")
+set(COZYTV_IROH_NEEDS_DOWNLOAD TRUE)
+if(EXISTS "${COZYTV_IROH_DLL}")
+  file(SHA256 "${COZYTV_IROH_DLL}" COZYTV_IROH_ACTUAL_SHA256)
+  if(COZYTV_IROH_ACTUAL_SHA256 STREQUAL COZYTV_IROH_SHA256)
+    set(COZYTV_IROH_NEEDS_DOWNLOAD FALSE)
+  endif()
+endif()
+if(COZYTV_IROH_NEEDS_DOWNLOAD)
+  message(STATUS "Downloading irohdart_ffi ${COZYTV_IROH_TRIPLE} v${COZYTV_IROH_VERSION}")
+  file(REMOVE "${COZYTV_IROH_DLL}")
+  file(DOWNLOAD
+    "https://github.com/snowpinelabs/iroh_dart/releases/download/v${COZYTV_IROH_VERSION}/irohdart_ffi-${COZYTV_IROH_TRIPLE}.dll"
+    "${COZYTV_IROH_DLL}"
+    EXPECTED_HASH SHA256=${COZYTV_IROH_SHA256}
+    TLS_VERIFY ON
+    STATUS COZYTV_IROH_DOWNLOAD_STATUS)
+  list(GET COZYTV_IROH_DOWNLOAD_STATUS 0 COZYTV_IROH_DOWNLOAD_CODE)
+  if(NOT COZYTV_IROH_DOWNLOAD_CODE EQUAL 0)
+    list(GET COZYTV_IROH_DOWNLOAD_STATUS 1 COZYTV_IROH_DOWNLOAD_ERROR)
+    file(REMOVE "${COZYTV_IROH_DLL}")
+    message(FATAL_ERROR "Failed to download irohdart_ffi: ${COZYTV_IROH_DOWNLOAD_ERROR}")
+  endif()
+endif()
+install(FILES "${COZYTV_IROH_DLL}"
+  DESTINATION "${CMAKE_INSTALL_PREFIX}"
+  RENAME "irohdart_ffi.dll"
+  COMPONENT Runtime)
+
 # Ship a double-clickable uninstaller next to the executable so users can
 # remove CozyTV and its local data without launching PowerShell themselves.
 add_executable(CozyTVUninstaller WIN32

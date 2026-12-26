@@ -42,6 +42,16 @@ jobs:
       - name: Build desktop preview
         working-directory: apps/cozytv
         run: flutter build ${{ matrix.target }} --release
+      - name: Smoke test Windows iroh library
+        if: matrix.target == 'windows'
+        working-directory: apps/cozytv
+        run: |
+          $dll = 'build/windows/x64/runner/Release/irohdart_ffi.dll'
+          if (-not (Test-Path $dll)) { throw 'irohdart_ffi.dll missing' }
+          $hash = (Get-FileHash $dll -Algorithm SHA256).Hash.ToLower()
+          if ($hash -ne 'd3d8fa1e4adaea5f3b881945724fb29f98ced8bbbb185a6fbe0d2f7773478bc2') { throw "irohdart_ffi.dll hash mismatch: $hash" }
+          $path = (Resolve-Path $dll).Path
+          flutter test "--dart-define=COZYTV_TEST_IROH=$path" test/iroh_load_test.dart
       - name: Smoke test Windows uninstaller
         if: matrix.target == 'windows'
         shell: pwsh
@@ -113,7 +123,7 @@ jobs:
             if (Test-Path (Join-Path $install 'old-stale.txt')) { throw 'stale file was not removed' }
             $marker = Get-Content (Join-Path $install 'data\new-marker.txt') -ErrorAction Stop
             if ($marker.Trim() -ne 'new') { throw 'new file was not copied' }
-            foreach ($required in @('CozyTV.exe','uninstall.exe','updater.exe','data\app.so')) {
+            foreach ($required in @('CozyTV.exe','uninstall.exe','updater.exe','irohdart_ffi.dll','data\app.so')) {
               if (-not (Test-Path (Join-Path $install $required))) { throw "$required missing after update" }
             }
             if (-not (Test-Path (Join-Path $data 'shared_preferences.json'))) { throw 'app data was removed by update' }

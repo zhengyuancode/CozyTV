@@ -32,13 +32,13 @@ CozyTV 是独立研发的播放器，使用 Flutter 构建界面，Dart 处理�
 
 ### 自动连接和隐私
 
-在 Mac 和 iPhone、iPad 上，自动连接使用 [iroh](https://docs.iroh.computer/what-is-iroh) 的 QUIC 端到端加密。双方无需填写地址、配置端口或注册账号。会话通过公共中继建立，同时尝试打洞。直连可用时自动切换，房间面板显示当前连接方式。两人可以分别使用 5G 或不同的 Wi-Fi。手机切换应用、锁屏或长时间断网可能导致散房，断开后需要重新邀请。
+在 Mac、Windows 和 iPhone、iPad 上，自动连接使用 [iroh](https://docs.iroh.computer/what-is-iroh) 的 QUIC 端到端加密。双方无需填写地址、配置端口或注册账号。会话通过公共中继建立，同时尝试打洞。直连可用时自动切换，房间面板显示当前连接方式。两人可以分别使用 5G 或不同的 Wi-Fi。手机切换应用、锁屏或长时间断网可能导致散房，断开后需要重新邀请。
 
 这版供个人测试，使用 [iroh 社区中继](https://www.iroh.computer/pricing)，有流量限制和连接失败的可能。中继能观察到网络地址、临时节点标识、连接时间及流量，无法读取房间内的明文聊天和播放状态。直连时好友可能看到你的网络地址。自动邀请包含临时公钥、中继区域和一次性口令，请勿公开。收到的邀请无法指定任意中继网址。双方各自生成临时身份，根据两端公钥独立计算核对码。散房后，聊天软件和剪贴板中仍可能留有已失效的邀请。
 
 开房时连不上中继会尝试生成旧版 TLS 直连邀请，适合同一 Wi-Fi。此类邀请含网络地址，只能手动粘贴。应用不会更改路由器或防火墙。房间不发送网盘凭据、视频地址或视频文件，也不接受打开链接、读取文件或操作设备的指令。房间通过摘要匹配片源、影片和剧集。双方搜索和播放时只使用各自配置的内容源。
 
-Apple 构建使用 `tool/irohdart_ffi.podspec`，原生组件的版本和 SHA-256 与 iroh_flutter 同版本的 Package.swift 保持一致。升级时同时检查 `iroh_quic` 的 ABI 和中继域名。默认测试不会访问公共中继。在 Mac 上运行外网测试可给 `flutter test test/room_auto_test.dart` 加上 `--dart-define=COZYTV_TEST_IROH=<已验证的框架二进制绝对路径>`，测试使用两个临时节点和合成消息。
+Apple 构建使用 `tool/irohdart_ffi.podspec`，Windows 构建在 CMake 配置阶段下载并打包 `irohdart_ffi.dll`；原生组件的版本、SHA-256 与 `iroh_quic` 同版本保持一致。升级时同时检查 `iroh_quic` 的 ABI 和中继域名。默认测试不会访问公共中继。在 Mac 或 Windows 上加载预编译原生库的冒烟测试可给 `flutter test test/iroh_load_test.dart` 加上 `--dart-define=COZYTV_TEST_IROH=<已验证的二进制绝对路径>`；运行外网双节点测试可给 `flutter test test/room_auto_test.dart` 加上相同的 `COZYTV_TEST_IROH` 参数，测试使用两个临时节点和合成消息。
 
 ## 开发启动
 

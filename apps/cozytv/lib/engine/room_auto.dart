@@ -30,15 +30,18 @@ const _protocol = 'cozytv/watch/2';
 Future<void>? _initializing;
 Future<void> _initIroh() async {
   if (quic.Iroh.isInitialised) return;
-  // Use the signed framework in this application, never an ambient cache.
+  // Use the signed native library shipped with this application, never an
+  // ambient cache or a DLL in the current directory.
   final base = File(Platform.resolvedExecutable).parent.path;
-  final path = Platform.isMacOS ? '$base/../Frameworks' : '$base/Frameworks';
+  final libraryPath = Platform.isMacOS
+      ? '$base/../Frameworks/irohdart_ffi.framework/irohdart_ffi'
+      : Platform.isIOS
+      ? '$base/Frameworks/irohdart_ffi.framework/irohdart_ffi'
+      : Platform.isWindows
+      ? '$base/irohdart_ffi.dll'
+      : null;
   try {
-    await (_initializing ??= quic.Iroh.init(
-      libraryPath: Platform.isMacOS || Platform.isIOS
-          ? '$path/irohdart_ffi.framework/irohdart_ffi'
-          : null,
-    ));
+    await (_initializing ??= quic.Iroh.init(libraryPath: libraryPath));
   } finally {
     _initializing = null;
   }

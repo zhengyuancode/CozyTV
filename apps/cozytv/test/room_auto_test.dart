@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:cozytv/engine/room_link.dart';
 import 'package:cozytv/engine/watch_room.dart';
 import 'package:cozytv/ui/room_panel.dart';
@@ -32,6 +34,10 @@ void main() {
     ]) {
       expect(() => RoomInvitation.parse(invalid), throwsFormatException);
     }
+  });
+  test('Windows loads the bundled iroh library next to the executable', () {
+    final source = File('lib/engine/room_auto.dart').readAsStringSync();
+    expect(source, contains(r"'$base/irohdart_ffi.dll'"));
   });
   testWidgets(
     'external links need a tap before network access and cannot replace a room',

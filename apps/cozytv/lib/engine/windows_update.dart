@@ -17,6 +17,7 @@ import 'uninstall.dart'
 /// Windows 发行包和校验文件的名称，与 GitHub Release 保持一致。
 const cozyWindowsUpdateAssetName = 'CozyTV-Windows-x64.zip';
 const cozyWindowsUpdaterFileName = 'updater.exe';
+const cozyIrohLibraryFileName = 'irohdart_ffi.dll';
 
 const _maxDownloadBytes = 200 * 1024 * 1024;
 const _maxExtractedBytes = 600 * 1024 * 1024;
@@ -189,6 +190,7 @@ String? validateCozyWindowsUpdateStaging(Directory staging) {
     cozyExecutableName,
     cozyUninstallerFileName,
     cozyWindowsUpdaterFileName,
+    cozyIrohLibraryFileName,
   ]) {
     if (!File('${staging.path}/$name').existsSync()) {
       return '更新包中找不到 $name';
