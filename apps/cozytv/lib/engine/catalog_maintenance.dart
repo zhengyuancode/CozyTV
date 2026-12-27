@@ -168,7 +168,7 @@ extension _Maintenance on CozyCloudCatalog {
     ];
   }
 
-  Future<Uri?> _test(
+  Future<(Uri?, CozySourceCheck?)> _test(
     _Candidate candidate,
     CozySourceChecker checker, {
     bool Function()? stopped,
@@ -177,7 +177,10 @@ extension _Maintenance on CozyCloudCatalog {
     if (!source.isCloudCatalog) {
       final result = await checker.check(source);
       if (result.timedOut) throw TimeoutException('源检测超时');
-      return result.status == CozySourceStatus.reachable ? source.api : null;
+      return (
+        result.status == CozySourceStatus.reachable ? source.api : null,
+        result,
+      );
     }
     final previous = addressFor(source);
     final mirrors = {
@@ -189,7 +192,7 @@ extension _Maintenance on CozyCloudCatalog {
     for (final uri in mirrors) {
       if (_closed || (stopped?.call() ?? false)) break;
       try {
-        if (await _probeOrigin(source, uri)) return uri;
+        if (await _probeOrigin(source, uri)) return (uri, null);
       } on TimeoutException {
         timedOut = true;
       } catch (_) {
@@ -197,7 +200,7 @@ extension _Maintenance on CozyCloudCatalog {
       }
     }
     if (timedOut) throw TimeoutException('目录检测超时');
-    return null;
+    return (null, null);
   }
 
   Future<List<CozyCatalogUpdate>> _update(
@@ -238,7 +241,7 @@ extension _Maintenance on CozyCloudCatalog {
           final source = item.source;
           if (!enabled(source)) continue;
           try {
-            results[i] = await _test(item, checker, stopped: stopped);
+            results[i] = (await _test(item, checker, stopped: stopped)).$1;
           } on TimeoutException {
             pending.add(i);
             continue;
@@ -372,41 +375,65 @@ class CozyCatalogPlan {
     bool Function() stopped,
   ) async {
     final item = _items[source]!;
-    for (final seconds in [5, 10]) {
+    // A short first pass keeps the import responsive; the second pass gives the
+    // sources whose probe was inconclusive a budget that is not shared with a
+    // hundred neighbours.
+    const stages = [
+      (Duration(seconds: 5), Duration(seconds: 12)),
+      (Duration(seconds: 8), Duration(seconds: 30)),
+    ];
+    CozySourceCheck? failure;
+    for (final (request, budget) in stages) {
+      if (stopped()) break;
       final checker = CozySourceChecker(
         engine: _catalog._collectionEngine,
         client: _catalog._collectionClient,
         catalog: _catalog,
-        timeout: Duration(seconds: seconds),
-        budget: Duration(seconds: seconds == 5 ? 12 : 45),
+        timeout: request,
+        budget: budget,
       );
       try {
-        final uri = await _catalog._test(item, checker, stopped: stopped);
+        final (uri, result) = await _catalog._test(
+          item,
+          checker,
+          stopped: stopped,
+        );
         if (uri != null) {
           _addresses[source] = uri;
           return CozySourceCheck(source, CozySourceStatus.reachable, '抽检通过');
         }
-        break;
+        if (result != null) failure = result;
       } on TimeoutException {
-        if (seconds == 10 || stopped()) {
-          return CozySourceCheck(
-            source,
-            CozySourceStatus.uncertain,
-            '复查超时，保留原状态',
-            timedOut: true,
-          );
-        }
-      } catch (_) {
-        break;
+        failure ??= CozySourceCheck(
+          source,
+          CozySourceStatus.uncertain,
+          '复查超时，保留原状态',
+          timedOut: true,
+        );
+      } catch (e) {
+        failure ??= CozySourceCheck(
+          source,
+          CozySourceStatus.uncertain,
+          '检测失败，保留原状态：$e',
+        );
       } finally {
         checker.close();
       }
+      // A definite verdict is final. An inconclusive one gets the longer
+      // budget, because sharing the queue with a hundred sources makes a
+      // healthy site look slow without making it broken.
+      if (failure != null &&
+          (failure.shouldRemove ||
+              failure.status == CozySourceStatus.unsupported)) {
+        break;
+      }
     }
-    return CozySourceCheck(
-      source,
-      CozySourceStatus.uncertain,
-      source.isCloudCatalog ? '未找到可解析的分享' : '未找到可访问的媒体',
-    );
+    return failure ??
+        CozySourceCheck(
+          source,
+          CozySourceStatus.uncertain,
+          source.isCloudCatalog ? '未找到可解析的分享' : '未找到可访问的媒体',
+        );
   }
 
   List<CozyCatalogUpdate> commit(

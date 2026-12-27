@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:cozytv/engine/cloud_catalog.dart';
 import 'package:cozytv/engine/cozy_engine.dart';
 import 'package:cozytv/engine/models.dart';
+import 'package:cozytv/engine/source_checker.dart';
 import 'package:cozytv/engine/source_discovery.dart';
 import 'package:cozytv/ui/source_manager.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -434,8 +435,52 @@ void main() {
   });
 
   test(
-    'a cancelled background update cannot overwrite a foreground import',
+    'a source that fails the short first pass is rechecked with the full budget',
     () async {
+      var failuresLeft = 2;
+      var requests = 0;
+      final catalog = CozyCloudCatalog(
+        client: MockClient((request) async {
+          requests++;
+          final host = request.url.host;
+          if (host == 'slow.example') {
+            if (failuresLeft > 0) {
+              failuresLeft--;
+              return http.Response('busy', 403);
+            }
+            return _json({
+              'list': [
+                {
+                  'vod_id': 1,
+                  'vod_name': 'film',
+                  'vod_play_url': r'HD$https://media.example/sample.mp4',
+                },
+              ],
+            });
+          }
+          if (host == 'media.example') {
+            return http.Response('0000ftypisom', 206);
+          }
+          return http.Response('offline', 404);
+        }),
+      );
+      addTearDown(catalog.close);
+      final plan = catalog.plan({
+        Uri.parse('https://raw.githubusercontent.com/u/r/main/list.json'): [
+          {'name': 'slow', 'type': 1, 'api': 'https://slow.example/vod'},
+        ],
+      });
+      final source = plan.sources.firstWhere(
+        (s) => s.api.host == 'slow.example',
+      );
+      final result = await plan.check(source, () => false);
+      expect(result.status, CozySourceStatus.reachable);
+      expect(failuresLeft, 0);
+      expect(requests, greaterThan(2));
+    },
+  );
+
+  test('a cancelled background update cannot overwrite a foreground import', () async {
       final wait = Completer<http.Response>();
       final catalog = CozyCloudCatalog(client: MockClient((r) => wait.future));
       addTearDown(catalog.close);

@@ -705,6 +705,11 @@ bool _publicAddress(InternetAddress address) {
         !(bytes[0] == 0x3f && bytes[1] == 0xff);
   }
   final a = bytes[0], b = bytes[1], c = bytes[2];
+  // Clash, sing-box and Surge answer DNS with a fake-IP inside 198.18.0.0/15
+  // and route that range through their own tunnel. It cannot reach an internal
+  // service, and rejecting it used to drop every imported source while such a
+  // proxy was running in TUN mode.
+  if (a == 198 && (b == 18 || b == 19)) return true;
   return a > 0 &&
       a < 224 &&
       a != 10 &&
@@ -714,6 +719,6 @@ bool _publicAddress(InternetAddress address) {
       !(a == 172 && b >= 16 && b <= 31) &&
       !(a == 192 &&
           (b == 168 || b == 0 && (c == 0 || c == 2) || b == 88 && c == 99)) &&
-      !(a == 198 && (b == 18 || b == 19 || b == 51 && c == 100)) &&
+      !(a == 198 && (b == 51 && c == 100)) &&
       !(a == 203 && b == 0 && c == 113);
 }

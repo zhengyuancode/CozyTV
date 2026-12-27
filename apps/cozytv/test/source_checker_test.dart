@@ -177,4 +177,84 @@ void main() {
       expect(results, isEmpty);
     },
   );
+  test(
+    'adult categories still block a source whose media sample fails',
+    () async {
+      final engine = CozyHttpEngine(
+        client: MockClient((request) async {
+          if (request.url.host == 'media.example') {
+            return http.Response('denied', 403);
+          }
+          if (request.url.queryParameters['ac'] == 'list') {
+            return http.Response.bytes(
+              utf8.encode(
+                jsonEncode({
+                  'class': [
+                    {'type_id': 1, 'type_name': '日本无码'},
+                  ],
+                }),
+              ),
+              200,
+            );
+          }
+          return http.Response(
+            jsonEncode({
+              'list': [
+                {
+                  'vod_id': 1,
+                  'vod_name': 'Test',
+                  'vod_play_url': r'E1$https://media.example/blocked.m3u8',
+                },
+              ],
+            }),
+            200,
+          );
+        }),
+      );
+      final checker = CozySourceChecker(engine: engine);
+      addTearDown(engine.close);
+      addTearDown(checker.close);
+      final result = await checker.check(source());
+      expect(result.status, CozySourceStatus.unsafe);
+      expect(result.message, contains('不符合收录条件'));
+    },
+  );
+  test(
+    'category safety runs alongside the media sample without delaying it',
+    () async {
+      var lookedUpCategories = false;
+      final engine = CozyHttpEngine(
+        client: MockClient((request) async {
+          if (request.url.queryParameters['ac'] == 'list') {
+            lookedUpCategories = true;
+            return http.Response(jsonEncode({'class': <Object>[]}), 200);
+          }
+          if (request.url.host == 'media.example') {
+            return http.Response.bytes(
+              utf8.encode('INVALID-PLAYLIST'),
+              200,
+            );
+          }
+          return http.Response(
+            jsonEncode({
+              'list': [
+                {
+                  'vod_id': 1,
+                  'vod_name': 'Test',
+                  'vod_play_url': r'E1$https://media.example/live.m3u8',
+                },
+              ],
+            }),
+            200,
+          );
+        }),
+      );
+      final checker = CozySourceChecker(engine: engine);
+      addTearDown(engine.close);
+      addTearDown(checker.close);
+      final result = await checker.check(source());
+      expect(lookedUpCategories, isTrue);
+      expect(result.status, CozySourceStatus.uncertain);
+    },
+  );
 }

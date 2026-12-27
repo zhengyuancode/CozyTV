@@ -79,6 +79,33 @@ class CozySourceChecker {
       return value < cap ? value : cap;
     }
 
+    Future<String?>? safety;
+
+    Future<String?> safetyCheck() async {
+      try {
+        final limit = remaining();
+        final categoryLimit = limit < const Duration(seconds: 6)
+            ? limit
+            : const Duration(seconds: 6);
+        final categories = await engine
+            .categories(source)
+            .timeout(categoryLimit);
+        return cozyCategorySafetyReason(categories);
+      } catch (_) {
+        // Failure to read categories is inconclusive and never flags a source.
+        return null;
+      }
+    }
+
+    Future<CozySourceCheck?> blockedByCategory() async {
+      final pending = safety;
+      if (pending == null) return null;
+      final reason = await pending;
+      return reason == null
+          ? null
+          : CozySourceCheck(source, CozySourceStatus.unsafe, reason);
+    }
+
     if (!source.supportedType) {
       return CozySourceCheck(
         source,
@@ -136,21 +163,10 @@ class CozySourceChecker {
       return CozySourceCheck(source, CozySourceStatus.uncertain, '检测已取消');
     }
     if (source.type == 0 || source.type == 1) {
-      try {
-        final limit = remaining();
-        final categoryLimit = limit < const Duration(seconds: 6)
-            ? limit
-            : const Duration(seconds: 6);
-        final categories = await engine
-            .categories(source)
-            .timeout(categoryLimit);
-        final reason = cozyCategorySafetyReason(categories);
-        if (reason != null) {
-          return CozySourceCheck(source, CozySourceStatus.unsafe, reason);
-        }
-      } catch (_) {
-        // Failure to read categories is inconclusive and never flags a source.
-      }
+      // Category safety runs alongside the media sample; awaiting it in front
+      // of the sample used to spend most of a small budget on a request that
+      // does not affect the sample itself. The verdict is applied below.
+      safety = safetyCheck();
     }
     // Search-only catalogs may have no front page.
     if (!_closed && page != null && page.videos.isEmpty && source.type != 4) {
@@ -164,6 +180,8 @@ class CozySourceChecker {
       }
     }
     if (page == null || page.videos.isEmpty) {
+      final blocked = await blockedByCategory();
+      if (blocked != null) return blocked;
       return CozySourceCheck(
         source,
         CozySourceStatus.uncertain,
@@ -191,6 +209,8 @@ class CozySourceChecker {
                 .play(source, episode)
                 .timeout(remaining(script: source.isScript));
             if (await _mediaReachable(playback, remaining())) {
+              final blocked = await blockedByCategory();
+              if (blocked != null) return blocked;
               return CozySourceCheck(
                 source,
                 CozySourceStatus.reachable,
@@ -208,6 +228,8 @@ class CozySourceChecker {
         lastFailure = '详情解析失败：$error';
       }
     }
+    final blocked = await blockedByCategory();
+    if (blocked != null) return blocked;
     return CozySourceCheck(
       source,
       CozySourceStatus.uncertain,

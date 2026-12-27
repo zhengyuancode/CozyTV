@@ -428,20 +428,21 @@ class CozySourceDiscovery {
         },
       );
       await Future.any<void>([batch.then<void>((_) {}), finish.future]);
-      // Retry a bounded number of slow HTTP probes once, off the busy queue.
+      // Retry a bounded number of failed probes once, off the busy queue. The
+      // old filter only retried timeouts, which is exactly what a healthy but
+      // slow source never reports after a short first pass.
       final slow = results.values
           .where(
             (r) =>
-                r.timedOut &&
                 r.status != CozySourceStatus.reachable &&
                 !r.source.isScript &&
                 !(plan?.manages(r.source) ?? false),
           )
-          .take(2)
+          .take(6)
           .toList();
       if (!_closed && !finish.isCompleted && slow.isNotEmpty) {
         onProgress?.call(
-          '正在复查 ${slow.length} 个超时源',
+          '正在复查 ${slow.length} 个未通过源',
           results.length,
           candidates.length,
         );
@@ -451,7 +452,7 @@ class CozySourceDiscovery {
             slow.map((r) async {
               final retry = await _checker
                   .check(r.source)
-                  .timeout(const Duration(seconds: 12), onTimeout: () => r);
+                  .timeout(const Duration(seconds: 30), onTimeout: () => r);
               if (!_closed &&
                   !finish.isCompleted &&
                   retry.status == CozySourceStatus.reachable) {
