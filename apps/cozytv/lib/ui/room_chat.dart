@@ -356,15 +356,25 @@ class _RoomChatState extends State<RoomChat> {
                       Expanded(
                         child: Text(
                           room.host
-                              ? room.guestUnavailable
+                              ? room.showAdNotice
+                                    ? '正在跳过广告，请稍后…'
+                                    : room.peerSlow
+                                    ? '好友网络波动，正在缓冲…'
+                                    : room.guestUnavailable
                                     ? '好友片源检查失败'
                                     : room.guestMismatch
                                     ? '好友片源不匹配'
                                     : room.guestBuffering
-                                    ? '等待好友准备'
+                                    ? room.guestWait == null
+                                          ? '等待好友准备'
+                                          : '好友${room.guestWait!.label}'
                                     : room.guestFollowing
                                     ? '好友正在跟随'
                                     : '等待好友同步'
+                              : room.showAdNotice
+                              ? '正在跳过广告，请稍后…'
+                              : room.peerSlow
+                              ? '房主网络波动，正在缓冲…'
                               : room.remote?.buffering == true &&
                                     room.viewer != null
                               ? '等待双方准备'

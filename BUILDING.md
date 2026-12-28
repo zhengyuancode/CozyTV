@@ -39,6 +39,10 @@ hdiutil verify build/macos/dmg/CozyTV.dmg
 
 面向其他 Mac 分发时，可按 Apple 流程配置 Developer ID 签名和公证。项目的本机签名脚本属于可选配置，普通开发构建和 CI 由各自环境处理签名。[Flutter macOS 分发说明](https://docs.flutter.dev/deployment/macos)
 
+### 开发版日志
+
+Debug 或 profile 构建（`flutter run`、Xcode ⌘R）会把房间连接、握手、播放准备、广告跳过和播放器报错写到一个日志文件里；`--release` 构建因为 `kReleaseMode` 为常量，完全不写日志。日志文件在系统临时目录的 `cozytv-dev.log`，「一起看」面板底部会显示路径并提供「复制最近日志」，排查问题时直接复制粘贴即可。
+
 ## iPhone 和 iPad
 
 在 Mac 上执行以下命令，将设备版 Runner.app 放进 IPA 要求的 `Payload` 目录。

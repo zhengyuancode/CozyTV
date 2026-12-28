@@ -54,15 +54,20 @@ class PlaybackCache {
     required this.diskBytes,
     required this.mobile,
     this.wakeIfIdle,
+    this.sampleSpeed,
   });
 
-  factory PlaybackCache.native(NativePlayer player) => PlaybackCache(
+  factory PlaybackCache.native(
+    NativePlayer player, {
+    bool Function()? allowWake,
+  }) => PlaybackCache(
     mobile: Platform.isIOS || Platform.isAndroid,
     diskBytes: () => _cacheState(player)?.bytes,
     wakeIfIdle: () async {
       final state = player.state;
       final ahead = state.buffer - state.position;
-      if (player.disposed ||
+      if (allowWake?.call() == false ||
+          player.disposed ||
           state.playing ||
           state.completed ||
           state.buffering ||
@@ -80,7 +85,10 @@ class PlaybackCache {
           'seekable',
           waitForInitialization: false,
         );
-        if (seekable != 'yes' || player.disposed || player.state.playing) {
+        if (allowWake?.call() == false ||
+            seekable != 'yes' ||
+            player.disposed ||
+            player.state.playing) {
           return;
         }
         await player.command([
@@ -99,17 +107,46 @@ class PlaybackCache {
         // Unsupported options must not prevent opening a video.
       }
     },
+    sampleSpeed: () async {
+      try {
+        final value = await player.getProperty(
+          'cache-speed',
+          waitForInitialization: false,
+        );
+        return double.tryParse(value);
+      } catch (_) {
+        return null;
+      }
+    },
   );
 
   final Future<void> Function(String, String) write;
   final int? Function() diskBytes;
   final bool mobile;
   final Future<void> Function()? wakeIfIdle;
+  // Actual demuxer download rate (bytes/s), sampled while playing so a fast
+  // link keeps buffering much further ahead instead of stopping at 90s.
+  final Future<double?> Function()? sampleSpeed;
   int get _memory => mobile ? 64 : 128;
   int get _diskLimit => (mobile ? 256 : 512) << 20;
   bool _paused = false;
   bool _exhausted = false;
   Timer? _monitor;
+  Timer? _speed;
+  ({int bytes, int secs})? _tier;
+
+  // RAM-forward tiers (MiB / ahead seconds). The desktop defaults stay modest
+  // (~128-256MiB as agreed) and only climb to 512MiB on a fast link.
+  static const _desktopTiers = [
+    (bytes: 192, secs: 180),
+    (bytes: 320, secs: 360),
+    (bytes: 512, secs: 600),
+  ];
+  static const _mobileTiers = [
+    (bytes: 96, secs: 120),
+    (bytes: 160, secs: 240),
+    (bytes: 256, secs: 360),
+  ];
 
   Future<void> prepare() async {
     await write('cache-on-disk', 'no');
@@ -118,6 +155,42 @@ class PlaybackCache {
     await write('demuxer-max-back-bytes', '${16 << 20}');
     await write('demuxer-max-bytes', '${_memory << 20}');
     await write('cache-secs', '90');
+    // Begin sampling the real download rate immediately so a fast first
+    // minute keeps reading ahead instead of waiting for a pause.
+    _startSpeed();
+  }
+
+  ({int bytes, int secs}) _tierFor(double? speed) {
+    final tiers = mobile ? _mobileTiers : _desktopTiers;
+    if (speed != null && speed >= 3e6) return tiers[2];
+    if (speed != null && speed >= 1e6) return tiers[1];
+    return tiers[0];
+  }
+
+  Future<void> _adapt() async {
+    if (_paused) {
+      _stopSpeed();
+      return;
+    }
+    final sampler = sampleSpeed;
+    if (sampler == null) return;
+    final tier = _tierFor(await sampler());
+    if (tier == _tier) return;
+    _tier = tier;
+    await write('demuxer-max-bytes', '${tier.bytes << 20}');
+    await write('cache-secs', '${tier.secs}');
+  }
+
+  void _startSpeed() {
+    if (sampleSpeed == null) return;
+    _speed?.cancel();
+    _speed = Timer.periodic(const Duration(seconds: 4), (_) => _adapt());
+    unawaited(_adapt());
+  }
+
+  void _stopSpeed() {
+    _speed?.cancel();
+    _speed = null;
   }
 
   void update({required bool paused}) {
@@ -125,6 +198,7 @@ class PlaybackCache {
     _paused = paused;
     _monitor?.cancel();
     if (paused && !_exhausted) {
+      _stopSpeed();
       unawaited(write('cache-on-disk', 'yes'));
       // Allow room for packet metadata even if RAM was full at pause.
       unawaited(write('demuxer-max-bytes', '${(_memory + 16) << 20}'));
@@ -143,11 +217,19 @@ class PlaybackCache {
         }
       });
     } else {
+      _stopSpeed();
       unawaited(write('cache-on-disk', 'no'));
-      unawaited(write('demuxer-max-bytes', '${_memory << 20}'));
+      // Start from the modest tier, then let the measured rate widen it.
+      _tier = _tierFor(null);
+      unawaited(write('demuxer-max-bytes', '${_tier!.bytes << 20}'));
+      unawaited(write('cache-secs', '${_tier!.secs}'));
+      _startSpeed();
     }
-    unawaited(write('cache-secs', paused ? '300' : '90'));
+    if (paused) unawaited(write('cache-secs', '300'));
   }
 
-  void dispose() => _monitor?.cancel();
+  void dispose() {
+    _monitor?.cancel();
+    _stopSpeed();
+  }
 }

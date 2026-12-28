@@ -1,6 +1,8 @@
+import 'dart:async';
 import 'dart:ui' show PointerDeviceKind;
 
 import 'package:cozytv/ui/cozy_player.dart';
+import 'package:cozytv/ui/danmaku.dart';
 import 'package:cozytv/ui/seek_bar.dart';
 // Match the fullscreen wrapper used by media_kit_video 2.0.1.
 // ignore: deprecated_member_use
@@ -15,9 +17,11 @@ class _Backend extends PlatformPlayer {
   }
 
   final calls = <Duration>[];
+  Completer<void>? pending;
   @override
   Future<void> seek(Duration duration) async {
     calls.add(duration);
+    if (pending case final gate?) await gate.future;
   }
 
   void buffer(Duration value) {
@@ -39,6 +43,91 @@ class _Backend extends PlatformPlayer {
 }
 
 void main() {
+  testWidgets('shared seek spins without polling download speed', (tester) async {
+    final player = CozyPlayer(platformPlayer: _Backend(), onFailure: fail);
+    player.roomControlsTransport = () => true;
+    var samples = 0;
+    final dm = CozyDanmaku()
+      ..sampleRate = () async {
+        samples++;
+        return 2048;
+      };
+    addTearDown(player.dispose);
+    addTearDown(dm.dispose);
+    await tester.pumpWidget(MaterialApp(home: dm.seekIndicator(player)));
+    player.seekLoading.value = true;
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 3));
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    expect(find.textContaining('KB/s'), findsNothing);
+    expect(samples, 0);
+    player.seekLoading.value = false;
+    await tester.pump();
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+  });
+
+  testWidgets('slider stays interactive while a seek is in flight', (tester) async {
+    final backend = _Backend();
+    final gate = backend.pending = Completer<void>();
+    final player = CozyPlayer(platformPlayer: backend, onFailure: fail);
+    final dm = CozyDanmaku();
+    addTearDown(player.dispose);
+    addTearDown(dm.dispose);
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: Stack(
+          fit: StackFit.expand,
+          children: [
+            Center(child: CozySeekBar(player: player)),
+            dm.seekIndicator(player),
+          ],
+        ),
+      ),
+    ));
+    final bar = find.byType(Slider);
+    final center = tester.getCenter(bar);
+    for (final offset in [180.0, 0.0, -180.0]) {
+      await tester.tapAt(center + Offset(offset, 0));
+      await tester.pump();
+      expect(tester.widget<Slider>(bar).onChanged, isNotNull);
+      expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    }
+    expect(backend.calls, hasLength(1));
+    gate.complete();
+    await tester.pump();
+    expect(backend.calls, hasLength(2));
+    expect(backend.calls.first.inSeconds, greaterThan(50));
+    expect(backend.calls.last.inSeconds, lessThan(50));
+    backend.position(backend.calls.last);
+    await tester.pumpAndSettle();
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+  });
+
+  testWidgets('seek shows spinner and sampled speed without native buffering', (tester) async {
+    final backend = _Backend();
+    final player = CozyPlayer(platformPlayer: backend, onFailure: fail);
+    final dm = CozyDanmaku()..sampleRate = () async => 2048;
+    addTearDown(player.dispose);
+    addTearDown(dm.dispose);
+    await tester.pumpWidget(MaterialApp(home: dm.seekIndicator(player)));
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+    await player.seek(const Duration(seconds: 90));
+    await tester.pump();
+    await tester.pump();
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    expect(find.text('↓ 2.0 KB/s'), findsOneWidget);
+    await player.seek(const Duration(seconds: 20));
+    backend.position(const Duration(seconds: 90));
+    await tester.pump();
+    expect(player.seekLoading.value, isTrue);
+    backend.position(const Duration(seconds: 20));
+    await tester.pump();
+    await tester.pump();
+    expect(backend.calls, [const Duration(seconds: 90), const Duration(seconds: 20)]);
+    expect(player.adHolding, isFalse);
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+  });
+
   testWidgets(
     'timeline uses absolute buffer end during pause and resets on seek and media changes',
     (tester) async {

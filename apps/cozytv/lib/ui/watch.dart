@@ -17,6 +17,7 @@ import '../engine/watch_history.dart';
 import '../engine/title_match.dart';
 import 'quark_account.dart';
 import '../engine/episode_match.dart';
+import '../engine/dev_log.dart';
 import 'buffering_indicator.dart';
 import 'danmaku.dart';
 import 'room_panel.dart';
@@ -322,6 +323,9 @@ class _CozyWatchState extends State<CozyWatch> with WidgetsBindingObserver {
   CozyPlayback? _savedMedia;
   bool _offered = false;
   StreamSubscription<bool>? _completion;
+  StreamSubscription<bool>? _finished;
+  bool _ended = false;
+  OverlayEntry? _prompt;
   StreamSubscription<Duration>? _previewDuration;
 
   Future<void> _releaseTemporary() async {
@@ -717,9 +721,7 @@ class _CozyWatchState extends State<CozyWatch> with WidgetsBindingObserver {
       });
     }
     _roomWasActive = active;
-    if (watchRoom.host ||
-        !watchRoom.hostSelecting ||
-        !watchRoom.active) {
+    if (watchRoom.host || !watchRoom.hostSelecting || !watchRoom.active) {
       return;
     }
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -729,9 +731,15 @@ class _CozyWatchState extends State<CozyWatch> with WidgetsBindingObserver {
           !watchRoom.active) {
         return;
       }
-      if (ModalRoute.of(context)?.isCurrent == true &&
-          Navigator.of(context).canPop()) {
-        Navigator.of(context).pop();
+      final navigator = Navigator.of(context);
+      if (!navigator.canPop()) return;
+      // The host went back to select. Return the guest to the home lobby even
+      // if a dialog/panel is open on top of the watch page: a one-shot pop
+      // would otherwise leave the guest stranded on the video.
+      if (ModalRoute.of(context)?.isCurrent == true) {
+        navigator.pop();
+      } else {
+        navigator.popUntil((route) => route.isFirst);
       }
     });
   }
@@ -784,6 +792,7 @@ class _CozyWatchState extends State<CozyWatch> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     _player = CozyPlayer(
       onFailure: (error) {
+        devLog('player', 'failure: $error');
         if (_opening) {
           final ready = _ready;
           if (ready != null && !ready.isCompleted) {
@@ -840,6 +849,15 @@ class _CozyWatchState extends State<CozyWatch> with WidgetsBindingObserver {
         }
       });
     }
+    _finished = _player.cozyCompleted.listen((done) {
+      if (!mounted || done == _ended) return;
+      setState(() => _ended = done);
+      if (done) {
+        _showPrompt();
+      } else {
+        _hidePrompt();
+      }
+    });
     _danmaku.selectEpisode = (episode) => _play(episode);
     _roomWasActive = watchRoom.active;
     watchRoom.addListener(_onRoomStateChanged);
@@ -1085,6 +1103,7 @@ class _CozyWatchState extends State<CozyWatch> with WidgetsBindingObserver {
     setState(() {
       _opening = true;
       _error = null;
+      _ended = false;
       _currentEpisode = episode;
       _episode = episode.url.toString();
       _status = projectOnly
@@ -1095,7 +1114,7 @@ class _CozyWatchState extends State<CozyWatch> with WidgetsBindingObserver {
       if (!switching) _qualities = const [];
       _bitrate = bitrate;
     });
-    _room?.prepareOpen(play: !keepPaused);
+    _room?.prepareOpen(play: !keepPaused, start: resume);
     StreamSubscription<Duration>? position;
     var offerOnError = false;
     CozyPlayback? deferredPreview;
@@ -1220,7 +1239,9 @@ class _CozyWatchState extends State<CozyWatch> with WidgetsBindingObserver {
             Media(
               prepared.media.url.toString(),
               httpHeaders: prepared.media.headers,
-              start: resume,
+              // The follower seeks once after metadata arrives. Supplying
+              // Media.start too races that seek on a slow history resume.
+              start: roomValid == null ? resume : null,
             ),
             play: !roomLoad,
           )
@@ -1341,11 +1362,13 @@ class _CozyWatchState extends State<CozyWatch> with WidgetsBindingObserver {
   @override
   void dispose() {
     _record();
+    _hidePrompt();
     _recording = false;
     WidgetsBinding.instance.removeObserver(this);
     _checkpoint?.cancel();
     unawaited(_onPause?.cancel());
     unawaited(_completion?.cancel());
+    unawaited(_finished?.cancel());
     unawaited(_previewDuration?.cancel());
     _scroll.dispose();
     _probe.close();
@@ -1365,8 +1388,111 @@ class _CozyWatchState extends State<CozyWatch> with WidgetsBindingObserver {
     super.dispose();
   }
 
+  void _replay() {
+    _hidePrompt();
+    setState(() => _ended = false);
+    unawaited(
+      _player
+          .seek(Duration.zero)
+          .then((_) => _player.play())
+          .catchError((Object _) {}),
+    );
+  }
+
+  // The completion prompt has to live in the root overlay: the built-in
+  // fullscreen player is a route of its own, so anything painted inside the
+  // page (including the video area) is hidden while fullscreen is open.
+  void _showPrompt() {
+    if (_prompt != null || !mounted || !_ended) return;
+    final overlay = Overlay.maybeOf(context, rootOverlay: true);
+    if (overlay == null) return;
+    _prompt = OverlayEntry(
+      builder: (ctx) => Positioned.fill(
+        child: Stack(
+          children: [
+            const Positioned.fill(
+              child: IgnorePointer(child: ColoredBox(color: Color(0x66000000))),
+            ),
+            Center(child: _completionCard(ctx)),
+          ],
+        ),
+      ),
+    );
+    overlay.insert(_prompt!);
+  }
+
+  void _hidePrompt() {
+    _prompt?.remove();
+    _prompt = null;
+  }
+
+  void _dismissPrompt() {
+    _hidePrompt();
+    if (mounted && _ended) setState(() => _ended = false);
+  }
+
+  Widget _completionCard(BuildContext context) {
+    final guest = _sourceLocked;
+    // A single film has no episode list, so only replay makes sense there.
+    final canPick =
+        _detail?.lines.any((line) => line.episodes.isNotEmpty) == true;
+    return Material(
+      color: const Color(0xe61a201e),
+      borderRadius: BorderRadius.circular(18),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 18),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(Icons.playlist_play, color: Colors.white70, size: 38),
+            const SizedBox(height: 10),
+            Text(
+              canPick ? '本集播完' : '播放结束',
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 17,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            const SizedBox(height: 16),
+            if (guest)
+              Text(
+                canPick ? '等待房主选择下一集' : '等待房主继续播放',
+                style: const TextStyle(color: Colors.white60, fontSize: 13),
+              )
+            else
+              Wrap(
+                spacing: 12,
+                children: [
+                  if (canPick)
+                    FilledButton.icon(
+                      onPressed: () => _danmaku.showEpisodes(context, _player),
+                      icon: const Icon(Icons.skip_next),
+                      label: const Text('选下一集'),
+                    ),
+                  OutlinedButton.icon(
+                    onPressed: _replay,
+                    icon: const Icon(Icons.replay),
+                    label: const Text('重新播放'),
+                  ),
+                ],
+              ),
+            TextButton(
+              onPressed: _dismissPrompt,
+              child: const Text(
+                '关闭',
+                style: TextStyle(color: Colors.white54, fontSize: 12),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _episodePlaceholder(BuildContext context) {
-    final hasEpisodes = _detail?.lines.any((line) => line.episodes.isNotEmpty) == true;
+    final hasEpisodes =
+        _detail?.lines.any((line) => line.episodes.isNotEmpty) == true;
     final locked = _sourceLocked;
     final canPick = !locked && hasEpisodes;
     final text = locked
@@ -1377,18 +1503,12 @@ class _CozyWatchState extends State<CozyWatch> with WidgetsBindingObserver {
     return ColoredBox(
       color: const Color(0xff000000),
       child: InkWell(
-        onTap: canPick
-            ? () => _danmaku.showEpisodes(context, _player)
-            : null,
+        onTap: canPick ? () => _danmaku.showEpisodes(context, _player) : null,
         child: Center(
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              const Icon(
-                Icons.playlist_play,
-                color: Colors.white70,
-                size: 44,
-              ),
+              const Icon(Icons.playlist_play, color: Colors.white70, size: 44),
               const SizedBox(height: 12),
               Text(
                 text,

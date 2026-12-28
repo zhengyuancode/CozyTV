@@ -4,7 +4,9 @@ import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 
+import 'app_update.dart';
 import 'danmaku_style.dart';
+import 'dev_log.dart';
 import 'room_link.dart';
 import 'room_source.dart';
 
@@ -28,6 +30,30 @@ bool _clean(String s, int maxLength) =>
 const _sourcesCapability = 'room-sources-v1';
 const _maxRoomSourceKeys = 400;
 const _sourceChunkSize = 40;
+
+// The exact build a room requires on both ends. A mismatch is refused during
+// the pairing handshake, so a peer on another build cannot join a room and then
+// behave unpredictably (different sync protocol, different UI).
+const _appInfo = [cozyAppVersion, cozyAppBuild];
+
+String _appLabel(String? version, int? build) => version == null
+    ? '未知版本'
+    : build == null
+    ? version
+    : '$version（Build $build）';
+
+({String version, int build})? _parseAppInfo(Object? value) {
+  if (value is List &&
+      value.length == 2 &&
+      value[0] is String &&
+      (value[0] as String).length <= 24 &&
+      value[1] is int &&
+      value[1] >= 0 &&
+      value[1] <= 2147483647) {
+    return (version: value[0] as String, build: value[1] as int);
+  }
+  return null;
+}
 final _roomSourceKeyPattern = RegExp(r'^[a-f0-9]{64}$');
 
 String publicRoomTitle(String title) {
@@ -41,6 +67,19 @@ String publicRoomTitle(String title) {
   return text;
 }
 
+// Only fixed status codes cross the wire, never decoder details or media URLs.
+enum RoomWait {
+  loading('加载视频'),
+  seeking('跳转中'),
+  cache('等待缓存'),
+  output('等待画面'),
+  position('对齐进度'),
+  retry('需要一键同步');
+
+  const RoomWait(this.label);
+  final String label;
+}
+
 class RoomFrame {
   const RoomFrame({
     required this.title,
@@ -52,6 +91,11 @@ class RoomFrame {
     required this.rate,
     required this.playing,
     required this.buffering,
+    this.slow = false,
+    this.skip = false,
+    this.afterAd = false,
+    this.repair = false,
+    this.seeking = false,
     this.sync = 0,
     this.target,
     this.offsetMs,
@@ -67,6 +111,18 @@ class RoomFrame {
   final int revision, position, duration;
   final double rate;
   final bool playing, buffering;
+  // The publisher's own decoder is starved while the room is mid-play (network
+  // trouble, not a prepare round), so the other side knows why it stalls.
+  final bool slow;
+  // The host is skipping an inserted break: the guest must wait at the frozen
+  // programme position instead of following, and say so.
+  final bool skip;
+  // Paused alignment after a break, independent of the skip notice.
+  final bool afterAd;
+  // A manual retry during a shared hold also seeks an aligned decoder.
+  final bool repair;
+  // A user seek is distinct from an automatic drift or ad correction.
+  final bool seeking;
   String get label => [
     title,
     if (season != null) '第$season季',
@@ -85,6 +141,11 @@ class RoomFrame {
     'r': rate,
     'play': playing,
     'wait': buffering,
+    if (slow) 'slow': true,
+    if (skip) 'skip': true,
+    if (afterAd) 'afterAd': true,
+    if (repair) 'repair': true,
+    if (seeking) 'seeking': true,
     if (target case final key?) 'match': [key.source, key.video, key.episode],
     if (offsetMs != null) 'offset': offsetMs,
     if (style != null) 'style': style!.packet,
@@ -126,7 +187,12 @@ class RoomFrame {
         p['r'] < 0.5 ||
         p['r'] > 3 ||
         p['play'] is! bool ||
-        p['wait'] is! bool) {
+        p['wait'] is! bool ||
+        (p['slow'] != null && p['slow'] is! bool) ||
+        (p['seeking'] != null && p['seeking'] is! bool) ||
+        (p['repair'] != null && p['repair'] is! bool) ||
+        (p['afterAd'] != null && p['afterAd'] is! bool) ||
+        (p['skip'] != null && p['skip'] is! bool)) {
       return null;
     }
     return RoomFrame(
@@ -143,12 +209,18 @@ class RoomFrame {
       rate: (p['r'] as num).toDouble(),
       playing: p['play'],
       buffering: p['wait'],
+      slow: p['slow'] == true,
+      skip: p['skip'] == true,
+      afterAd: p['afterAd'] == true,
+      repair: p['repair'] == true,
+      seeking: p['seeking'] == true,
     );
   }
 }
 
 abstract interface class RoomSyncHost {
   int get syncRound;
+  bool get syncAvailable;
   void resync();
 }
 
@@ -164,16 +236,26 @@ class WatchRoom extends ChangeNotifier {
   bool get active => phase != RoomPhase.idle;
   bool get connected => phase == RoomPhase.connected;
   String? notice, code;
+  // The peer's advertised build, compared during the pairing handshake.
+  String? peerAppVersion;
+  int? peerAppBuild;
+  String get appLabel => _appLabel(cozyAppVersion, cozyAppBuild);
+  String get peerVersionLabel => _appLabel(peerAppVersion, peerAppBuild);
+  bool get peerVersionMatches =>
+      peerAppVersion == cozyAppVersion && peerAppBuild == cozyAppBuild;
   RoomInvitation? get invite => _listener?.invite;
   bool get relayed => _wire?.relayed ?? false;
   AutoRoom? _opening;
   final bool _relayTest;
   final Duration heartbeatTimeout, awayGrace, pulseInterval;
+  // How long the peer must stay starved before the hint appears.
+  final Duration peerSlowAfter;
   WatchRoom({
     bool relayOnlyForTest = false,
     this.heartbeatTimeout = const Duration(seconds: 14),
     this.awayGrace = const Duration(minutes: 5),
     this.pulseInterval = const Duration(seconds: 2),
+    this.peerSlowAfter = const Duration(seconds: 2),
   }) : _relayTest = relayOnlyForTest;
   final messages = <RoomMessage>[];
   int unread = 0;
@@ -188,6 +270,52 @@ class WatchRoom extends ChangeNotifier {
   bool guestUnavailable = false;
   bool guestFollowing = false;
   bool guestBuffering = false;
+  RoomWait? guestWait;
+  ({int round, int position})? guestLanding;
+  // The peer's own decoder is starved mid-play, i.e. its network is the reason
+  // this side keeps stopping. Debounced so a normal seek buffer stays quiet.
+  bool peerSlow = false;
+  bool _peerSlowRaw = false;
+  Timer? _slowTimer;
+  // The skip command freezes the guest. The notice also covers the next
+  // round while both outputs settle, without changing transport readiness.
+  bool adSkipping = false;
+  bool _adAligning = false;
+  Timer? _adNotice;
+  bool get showAdNotice => adSkipping || _adAligning || _adNotice != null;
+
+  void _clearAdNotice() {
+    adSkipping = _adAligning = false;
+    _adNotice?.cancel();
+    _adNotice = null;
+  }
+
+  void _updateAdNotice(bool skipping, bool aligning) {
+    if ((skipping && !adSkipping) ||
+        (aligning && !adSkipping && !_adAligning)) {
+      _adNotice?.cancel();
+      _adNotice = Timer(const Duration(milliseconds: 1500), () {
+        _adNotice = null;
+        if (!showAdNotice) notifyListeners();
+      });
+    }
+    adSkipping = skipping;
+    _adAligning = aligning;
+  }
+
+  void guestAdResumed(Object sender, RoomFrame frame) {
+    if (!_adAligning ||
+        viewer != sender ||
+        remote != frame ||
+        frame.skip ||
+        frame.afterAd ||
+        !frame.playing) {
+      return;
+    }
+    _adAligning = false;
+    if (!showAdNotice) notifyListeners();
+  }
+
   bool _manualSync = false;
   Timer? _syncCooldown;
 
@@ -215,12 +343,15 @@ class WatchRoom extends ChangeNotifier {
 
   bool get guestBlocked => guestMismatch || guestUnavailable;
 
-  bool get canSync =>
-      connected &&
-      _syncCooldown == null &&
-      (host
-          ? guestFollowing && !guestBlocked && _broadcaster is RoomSyncHost
-          : viewer != null && _manualSync && remote != null);
+  bool get canSync {
+    if (!connected || _syncCooldown != null) return false;
+    if (!host) return viewer != null && _manualSync && remote != null;
+    final source = _broadcaster;
+    return guestFollowing &&
+        !guestBlocked &&
+        source is RoomSyncHost &&
+        source.syncAvailable;
+  }
 
   bool requestSync() {
     if (!canSync) return false;
@@ -258,8 +389,11 @@ class WatchRoom extends ChangeNotifier {
 
   int _begin(bool hosting, Object? broadcaster) {
     if (active) throw StateError('房间已开启');
+    devLog('room', 'start as ${hosting ? 'host' : 'guest'}');
     phase = RoomPhase.starting;
     notice = null;
+    peerAppVersion = null;
+    peerAppBuild = null;
     host = hosting;
     _broadcaster = hosting ? broadcaster : null;
     hostSelecting = hosting && broadcaster == null;
@@ -289,7 +423,8 @@ class WatchRoom extends ChangeNotifier {
 
   bool attachBroadcaster(Object broadcaster) {
     if (!active || !host) return false;
-    if (_broadcaster case final previous? when !identical(previous, broadcaster)) {
+    if (_broadcaster case final previous?
+        when !identical(previous, broadcaster)) {
       detachBroadcaster(previous, lobby: false);
     }
     _broadcaster = broadcaster;
@@ -316,6 +451,16 @@ class WatchRoom extends ChangeNotifier {
     guestUnavailable = false;
     guestFollowing = false;
     guestBuffering = false;
+    guestWait = null;
+    guestLanding = null;
+    _clearAdNotice();
+  }
+
+  /// Host UI state. Guests update directly on receipt, even during a seek.
+  void markAdSkipping(bool value, {bool aligning = false}) {
+    if (adSkipping == value && _adAligning == aligning) return;
+    _updateAdNotice(value, aligning);
+    notifyListeners();
   }
 
   void setLocalSourceKeys(Iterable<String> keys, {bool ready = true}) {
@@ -464,7 +609,18 @@ class WatchRoom extends ChangeNotifier {
         'op': 'check',
         if (wire.pairingCode == null) 'code': code,
         'caps': const [_sourcesCapability],
+        // Advertise our build so the joining side can show it; the listener
+        // compares the reply below and refuses before it ever approves.
+        'app': _appInfo,
       });
+      // A peer that never answers with its build (an older client) must not
+      // leave the confirmation screen hanging: fail fast with the reason.
+      _until(15, '无法连接：没能核对好友的版本，可能是旧版本。请双方都更新后再一起看');
+      devLog(
+        'room',
+        'peer arrived, sent check '
+            '(pairing=${wire.pairingCode != null}, relayed=${wire.relayed})',
+      );
       notifyListeners();
     });
     notifyListeners();
@@ -487,8 +643,10 @@ class WatchRoom extends ChangeNotifier {
       }
       phase = RoomPhase.checking;
       _attach(wire);
+      devLog('room', 'joined, waiting for check (relayed=${wire.relayed})');
       notifyListeners();
-    } catch (_) {
+    } catch (error) {
+      devLog('room', 'join failed: $error');
       if (id == _generation) end('未能加入房间，请检查网络并让房主重新邀请');
     }
   }
@@ -501,8 +659,26 @@ class WatchRoom extends ChangeNotifier {
 
   void approve() {
     if (phase != RoomPhase.approval) return;
+    // Never approve a peer whose build we have not verified: a mismatch is a
+    // hard stop, not a warning, so an old client cannot join and misbehave.
+    if (!peerVersionMatches) {
+      end(
+        peerAppVersion == null
+            ? '无法连接：还没收到${host ? '好友' : '房主'}的版本信息。'
+                  '请让双方都更新到 $appLabel 后重试'
+            : _versionNotice(),
+      );
+      return;
+    }
     _wire!.send({'op': 'accept'});
     if (active) _connected();
+  }
+
+  String _versionNotice() {
+    final mine = host ? '房主' : '好友';
+    final peer = host ? '好友' : '房主';
+    return '无法连接：$peer版本 $peerVersionLabel，$mine版本 $appLabel。'
+        '版本不一致，请双方更新到同一版本后再一起看';
   }
 
   void _connected() {
@@ -510,6 +686,10 @@ class WatchRoom extends ChangeNotifier {
     code = null;
     _timeout?.cancel();
     _wire!.authenticated();
+    devLog(
+      'room',
+      'connected (relayed=$relayed, peerRole=${host ? 'guest' : 'host'})',
+    );
     _lastSeen = _clock.elapsedMilliseconds;
     var lastRelay = relayed;
     _pulse = Timer.periodic(pulseInterval, (_) {
@@ -540,6 +720,9 @@ class WatchRoom extends ChangeNotifier {
         'op': 'ping',
         'at': now,
         if (_background) 'away': true,
+        // Redundant lobby signal: a one-shot `lobby` can be missed in a stall
+        // or race. Old clients ignore the extra field on `ping`.
+        if (host && hostSelecting) 'lobby': true,
       });
     });
     if (host && _peerSupportsSources) {
@@ -553,9 +736,22 @@ class WatchRoom extends ChangeNotifier {
   }
 
   void _receive(RoomPacket p) {
+    if (_wire == null) return;
     final op = p['op'];
     final now = _clock.elapsedMilliseconds;
     if (!connected) {
+      // A rejection can arrive mid-handshake too (e.g. the listener refused our
+      // build). Show its reason instead of a generic "invalid invitation".
+      if (op == 'bye') {
+        final why = p['why'];
+        _finish(
+          why is String && why.isNotEmpty
+              ? why
+              : (host ? '好友已退出，房间已解散' : '房主已解散房间'),
+          notifyPeer: false,
+        );
+        return;
+      }
       final check = _wire!.pairingCode ?? p['code'];
       if (phase == RoomPhase.checking &&
           op == 'check' &&
@@ -573,10 +769,51 @@ class WatchRoom extends ChangeNotifier {
         }
         code = check;
         _wire!.authenticated();
+        final peer = _parseAppInfo(p['app']);
+        peerAppVersion = peer?.version;
+        peerAppBuild = peer?.build;
+        devLog(
+          'room',
+          'check received, peer ${peer == null ? 'unknown' : '$peer'}',
+        );
+        // Advertise our build so the approving side can compare before it
+        // lets us in. The listener is the gate; we only need to report.
+        _wire!.send({'op': 'app', 'app': _appInfo});
+        if (peer == null) {
+          // An older peer cannot tell us its build, so it cannot be verified.
+          end('无法连接：对方 CozyTV 版本过旧，无法核对版本。'
+              '请双方都更新到 $appLabel 后再一起看');
+          return;
+        }
+        if (!peerVersionMatches) {
+          // Don't wait to be rejected: report the mismatch on both sides.
+          end(_versionNotice());
+          return;
+        }
         phase = RoomPhase.waiting;
         _until(95, '对方未确认，连接已关闭');
         notifyListeners();
+      } else if (phase == RoomPhase.approval && op == 'app') {
+        final peer = _parseAppInfo(p['app']);
+        peerAppVersion = peer?.version;
+        peerAppBuild = peer?.build;
+        devLog(
+          'room',
+          'app reply ${peer == null ? 'invalid' : '$peer'}, '
+              'match=$peerVersionMatches',
+        );
+        if (!peerVersionMatches) {
+          end(_versionNotice());
+          return;
+        }
+        // The build is verified; from here it is a human confirmation again.
+        _until(90, '等待确认超时，邀请已失效');
+        notifyListeners();
       } else if (phase == RoomPhase.waiting && op == 'accept') {
+        if (!peerVersionMatches) {
+          end(_versionNotice());
+          return;
+        }
         _connected();
       } else {
         end('邀请验证失败');
@@ -594,6 +831,15 @@ class WatchRoom extends ChangeNotifier {
         _peerAway = true;
       } else {
         _peerAway = false;
+      }
+      // Redundant host-lobby signal carried on the heartbeat, so the guest
+      // still returns to the lobby even if the one-shot `lobby` was missed.
+      if (!host && p['lobby'] == true && !hostSelecting) {
+        hostSelecting = true;
+        remote = null;
+        _manualSync = false;
+        _notePeerSlow(false);
+        notifyListeners();
       }
       _wire?.send({'op': 'pong', 'at': p['at']});
     } else if (op == 'pong') {
@@ -616,25 +862,41 @@ class WatchRoom extends ChangeNotifier {
       }
       _manualSync = p['manual'] == true;
       hostSelecting = false;
+      if (remote?.revision != frame.revision) _clearAdNotice();
+      final resuming =
+          _adAligning &&
+          viewer != null &&
+          frame.sync == remote?.sync &&
+          frame.playing &&
+          !frame.skip;
+      _updateAdNotice(frame.skip, frame.afterAd || resuming);
       remote = frame;
+      // The host's starved decoder is why this side stalls too; prepares and
+      // holds are reported separately and do not count.
+      _notePeerSlow(frame.slow);
       notifyListeners();
     } else if (op == 'sources') {
       _receiveSources(p);
     } else if (!host && op == 'lobby' && p.length == 1) {
       hostSelecting = true;
+      _clearAdNotice();
       remote = null;
       _manualSync = false;
+      _notePeerSlow(false);
       notifyListeners();
     } else if (host && op == 'resync' && p['sync'] is int && p.length == 2) {
       // Ignore requests overtaken by a seek, episode change or another tap.
       if (_broadcaster case final RoomSyncHost source) {
         if (p['sync'] == source.syncRound) requestSync();
       }
-    } else if (op == 'bye' && p.length == 1) {
+    } else if (op == 'bye' && (p.length == 1 || p['why'] is String)) {
       // The peer closed the room or left the app. End immediately instead of
       // waiting for the heartbeat timeout, and never echo another bye back.
+      final why = p['why'];
       _finish(
-        host ? '好友已退出，房间已解散' : '房主已解散房间',
+        why is String && why.isNotEmpty
+            ? why
+            : (host ? '好友已退出，房间已解散' : '房主已解散房间'),
         notifyPeer: false,
       );
     } else if (host &&
@@ -642,12 +904,23 @@ class WatchRoom extends ChangeNotifier {
         p['follow'] is bool &&
         p['wait'] is bool) {
       final ready = p['ready'] ?? 0;
+      final reason = p['reason'];
+      final landing = p['landing'];
+      if (landing != null &&
+          (landing is! List || landing.length != 2 ||
+           landing[0] is! int || landing[0] <= 0 || landing[0] > 2147483647 ||
+           landing[1] is! int || landing[1] < 0 || landing[1] > 86400000)) {
+        end('同步位置无效，已断开');
+        return;
+      }
       final mismatch = p['mismatch'], unavailable = p['unavailable'];
-      if (ready is! int ||
+      if ((reason != null && (reason is! int || reason < 0 || reason >= RoomWait.values.length)) ||
+          ready is! int ||
           ready < 0 ||
           ready > 2147483647 ||
           (mismatch != null && mismatch is! bool) ||
-          (unavailable != null && unavailable is! bool)) {
+          (unavailable != null && unavailable is! bool) ||
+          (p['slow'] != null && p['slow'] is! bool)) {
         end('准备状态无效，已断开');
         return;
       }
@@ -655,12 +928,17 @@ class WatchRoom extends ChangeNotifier {
         end('请双方更新 CozyTV 后再一起看');
         return;
       }
-      guestReady = p['follow'] && !p['wait'] ? ready : 0;
+      guestReady = p['follow'] ? ready : 0;
       guestMismatch = mismatch == true;
       guestUnavailable = unavailable == true;
 
       guestFollowing = p['follow'];
       guestBuffering = p['wait'];
+      guestLanding = guestFollowing && guestBuffering && landing != null
+          ? (round: landing[0] as int, position: landing[1] as int)
+          : null;
+      guestWait = guestBuffering && reason is int ? RoomWait.values[reason] : null;
+      _notePeerSlow(p['slow'] == true);
       notifyListeners();
     } else {
       end('收到不支持的消息，已断开');
@@ -729,7 +1007,8 @@ class WatchRoom extends ChangeNotifier {
       return;
     }
     for (final key in chunk) {
-      if (!_incomingKeys.add(key) || _incomingKeys.length > _maxRoomSourceKeys) {
+      if (!_incomingKeys.add(key) ||
+          _incomingKeys.length > _maxRoomSourceKeys) {
         invalid();
         return;
       }
@@ -756,8 +1035,26 @@ class WatchRoom extends ChangeNotifier {
   void publish(Object sender, RoomFrame frame) {
     if (connected && isBroadcaster(sender)) {
       final packet = frame.packet;
-      if (sender is RoomSyncHost) packet['manual'] = true;
+      if (sender is RoomSyncHost) {
+        final available = sender.syncAvailable;
+        if (available) packet['manual'] = true;
+        if (_manualSync != available) {
+          _manualSync = available;
+          scheduleMicrotask(() {
+            if (connected && isBroadcaster(sender)) notifyListeners();
+          });
+        }
+      }
       _wire?.send(packet);
+      if (_adAligning && !frame.afterAd && !frame.skip) {
+        _adAligning = false;
+        // Do not re-enter the host tick in the middle of publishing a frame.
+        if (!showAdNotice) {
+          scheduleMicrotask(() {
+            if (connected && isBroadcaster(sender)) notifyListeners();
+          });
+        }
+      }
     }
   }
 
@@ -767,17 +1064,45 @@ class WatchRoom extends ChangeNotifier {
     bool mismatch = false,
     bool unavailable = false,
     int ready = 0,
+    RoomWait? reason,
+    ({int round, int position})? landing,
+    bool slow = false,
   }) {
     if (connected && !host) {
       _wire?.send({
         'op': 'guest',
         'follow': following,
         'ready': ready,
+        if (landing != null) 'landing': [landing.round, landing.position],
+        if (buffering && reason != null) 'reason': reason.index,
         'wait': buffering,
+        if (slow) 'slow': true,
         if (mismatch) 'mismatch': true,
         if (unavailable) 'unavailable': true,
       });
     }
+  }
+
+  /// Latches the peer's "my decoder is starved" signal after a short delay.
+  void _notePeerSlow(bool slow) {
+    if (_peerSlowRaw == slow) return;
+    _peerSlowRaw = slow;
+    _slowTimer?.cancel();
+    _slowTimer = null;
+    if (!slow) {
+      if (peerSlow) {
+        peerSlow = false;
+        notifyListeners();
+      }
+      return;
+    }
+    if (peerSlow || !connected) return;
+    _slowTimer = Timer(peerSlowAfter, () {
+      _slowTimer = null;
+      if (!connected || !_peerSlowRaw) return;
+      peerSlow = true;
+      notifyListeners();
+    });
   }
 
   bool chat(String value) {
@@ -826,7 +1151,9 @@ class WatchRoom extends ChangeNotifier {
   void end([String? reason]) => _finish(reason, notifyPeer: true);
 
   void _finish(String? reason, {required bool notifyPeer}) {
-    final wasConnected = phase == RoomPhase.connected;
+    if (phase != RoomPhase.idle) {
+      devLog('room', 'end: ${reason ?? 'closed'}');
+    }
     _generation++;
     _timeout?.cancel();
     _pulse?.cancel();
@@ -841,18 +1168,38 @@ class WatchRoom extends ChangeNotifier {
     final wire = _wire;
     _wire = null;
     wire?.disconnected = null;
-    if (notifyPeer && wasConnected && wire != null) {
-      wire.send({'op': 'bye'});
+    if (wire != null) {
+      if (notifyPeer) {
+        // Carry the reason only to a peer that proved it understands this
+        // handshake (`app` reply seen). Old peers require a plain one-field bye.
+        final structured = peerAppVersion != null;
+        wire.send({
+          'op': 'bye',
+          if (structured && reason != null) 'why': reason,
+        });
+        wire.closeAfterFlush();
+      } else {
+        wire.close();
+      }
     }
-    wire?.close();
     messages.clear();
     code = null;
     remote = null;
+    peerAppVersion = null;
+    peerAppBuild = null;
     _ping = null;
     _broadcaster = viewer = null;
+    guestWait = null;
+    guestLanding = null;
     guestReady = unread = delayMs = _remoteChats = 0;
     _lastSent = -1000;
-    guestMismatch = guestUnavailable = guestFollowing = guestBuffering = host = false;
+    guestMismatch = guestUnavailable = guestFollowing = guestBuffering = host =
+        false;
+    _clearAdNotice();
+    _slowTimer?.cancel();
+    _slowTimer = null;
+    _peerSlowRaw = false;
+    peerSlow = false;
     hostSelecting = false;
     _resetSourceExchange();
     phase = RoomPhase.idle;

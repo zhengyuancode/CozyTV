@@ -786,6 +786,89 @@ class CozyDanmaku extends ChangeNotifier {
     );
   }
 
+  // The controls may already be mounted when the guest joins.
+  Widget roomStatus() => ListenableBuilder(
+    listenable: this,
+    builder: (_, _) {
+      final playback = roomPlayback;
+      if (playback == null) return const SizedBox.shrink();
+      return ListenableBuilder(
+        listenable: playback.room,
+        builder: (_, _) => _peerSlowPill(playback),
+      );
+    },
+  );
+
+  // A stall caused by the other side's network is invisible otherwise: this
+  // side just keeps stopping. Shown in the inline player and the fullscreen
+  // route, because it lives in the video controls stack.
+  Widget _peerSlowPill(RoomPlayback playback) {
+    final room = playback.room;
+    if (!room.connected) return const SizedBox.shrink();
+    final skipping = room.showAdNotice;
+    // Landing diagnostics belong in room settings, including while a new
+    // round settles. Only actionable failures belong over the picture.
+    if (!skipping && !room.peerSlow && !playback.needsManualSync) {
+      return const SizedBox.shrink();
+    }
+    final label = skipping
+        ? '正在跳过广告，请稍后…'
+        : playback.needsManualSync
+        ? '播放未恢复，请点「一键同步」'
+        : (room.host ? '好友网络波动，正在缓冲…' : '房主网络波动，正在缓冲…');
+    return Material(
+      color: const Color(0xd91a201e),
+      borderRadius: BorderRadius.circular(16),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const SizedBox(
+              width: 12,
+              height: 12,
+              child: CircularProgressIndicator(
+                strokeWidth: 1.6,
+                color: Colors.white70,
+              ),
+            ),
+            const SizedBox(width: 8),
+            Text(
+              label,
+              style: const TextStyle(color: Colors.white, fontSize: 12),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget seekIndicator(CozyPlayer player) => IgnorePointer(
+    child: ListenableBuilder(
+      listenable: Listenable.merge([this, player.seekLoading]),
+      builder: (_, _) => !player.seekLoading.value || _opening || message != null
+          ? const SizedBox.shrink()
+          // During a shared seek either peer may be waiting for the other.
+          // Don't add synchronous mpv speed reads to the room's decoder checks.
+          : player.roomControlsTransport?.call() == true
+          ? const Center(
+              child: SizedBox.square(
+                dimension: 30,
+                child: CircularProgressIndicator(
+                  color: Colors.white,
+                  strokeWidth: 3,
+                ),
+              ),
+            )
+          : Center(
+              child: CozyBufferingIndicator(
+                sample: sampleRate ?? () => cozyCacheRate(player),
+                requiredRate: requiredRate,
+              ),
+            ),
+    ),
+  );
+
   Widget controls(VideoState state, Player player) => Stack(
     fit: StackFit.expand,
     children: [
@@ -836,6 +919,19 @@ class CozyDanmaku extends ChangeNotifier {
         type: MaterialType.transparency,
         child: _videoControls(state, player),
       ),
+      if (player is CozyPlayer) seekIndicator(player),
+      Positioned(
+        top: 0,
+        left: 0,
+        child: IgnorePointer(
+          child: SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.all(12),
+              child: roomStatus(),
+            ),
+          ),
+        ),
+      ),
       ListenableBuilder(
         listenable: this,
         builder: (context, _) {
@@ -863,8 +959,12 @@ class CozyDanmaku extends ChangeNotifier {
 
   Widget _videoControls(VideoState state, Player player) {
     Widget indicator(BuildContext context) => ListenableBuilder(
-      listenable: this,
-      builder: (_, _) => _opening || message != null
+      listenable: Listenable.merge([
+        this,
+        if (player is CozyPlayer) player.seekLoading,
+      ]),
+      builder: (_, _) => _opening || message != null ||
+              (player is CozyPlayer && player.seekLoading.value)
           ? const SizedBox.shrink()
           : CozyBufferingIndicator(
               sample: sampleRate ?? () => cozyCacheRate(player),

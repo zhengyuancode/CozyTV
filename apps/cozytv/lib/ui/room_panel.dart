@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:material_ui/material_ui.dart';
 
+import '../engine/dev_log.dart';
 import '../engine/room_link.dart';
 import '../engine/room_source.dart';
 import '../engine/watch_room.dart';
@@ -333,6 +334,26 @@ class _RoomPanelState extends State<RoomPanel> {
       FilledButton.tonal(onPressed: _join, child: const Text('使用邀请连接')),
       const SizedBox(height: 12),
       const Text('粘贴可信好友的自动邀请即连接，确认后自动匹配片源并跟随。直连时对方可能看到你的网络地址。'),
+      // Debug builds only: hand the recent trail to whoever is debugging.
+      if (devLogging) ...[
+        const Divider(height: 28),
+        TextButton(
+          onPressed: () async {
+            final tail = devLogTail();
+            if (tail.isEmpty || !mounted) return;
+            await Clipboard.setData(ClipboardData(text: tail));
+            if (!mounted) return;
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(content: Text('已复制最近日志')),
+            );
+          },
+          child: const Text('复制最近日志'),
+        ),
+        Text(
+          '开发版日志：${devLogFile?.path ?? ''}',
+          style: Theme.of(context).textTheme.bodySmall,
+        ),
+      ],
     ];
   }
 
@@ -351,7 +372,11 @@ class _RoomPanelState extends State<RoomPanel> {
       const SizedBox(height: 8),
       if (room.host)
         Text(
-          room.guestUnavailable
+          room.showAdNotice
+              ? '正在跳过广告，请稍后…'
+              : room.peerSlow
+              ? '好友网络波动，正在缓冲…'
+              : room.guestUnavailable
               ? '好友片源检查失败，无法进入当前片源，请换一个片源'
               : room.guestMismatch
               ? '好友片源不匹配，无法进入当前片源，请换一个片源'
@@ -360,10 +385,20 @@ class _RoomPanelState extends State<RoomPanel> {
               : room.guestFollowing
               ? '好友正在跟随你'
               : '等待好友同步',
-          style: room.guestBlocked
+          style: room.peerSlow
+              ? TextStyle(color: Theme.of(context).colorScheme.tertiary)
+              : room.guestBlocked
               ? TextStyle(color: Theme.of(context).colorScheme.error)
               : null,
         ),
+      if (playback != null && (playback.hosting || playback.following)) ...[
+        if (playback.localWait case final wait?)
+          Text('本机 · ${wait.label}'),
+        if (room.host && room.guestWait != null)
+          Text('好友 · ${room.guestWait!.label}'),
+        if (playback.landingDetails case final details?)
+          Text(details, style: Theme.of(context).textTheme.bodySmall),
+      ],
       if (room.host && !room.peerSourcesReady)
         const Text('等待好友同步共同片源…（若长时间无响应，请双方更新 CozyTV）'),
       if (room.peerSourcesReady) ...[
@@ -387,6 +422,7 @@ class _RoomPanelState extends State<RoomPanel> {
           '房主 · ${frame.label}',
           style: Theme.of(context).textTheme.titleMedium,
         ),
+        if (room.showAdNotice) const Text('正在跳过广告，请稍后…'),
         if (_matching) ...[
           const LinearProgressIndicator(),
           const Text('正在匹配本机片源和剧集…'),
@@ -473,10 +509,28 @@ class _RoomPanelState extends State<RoomPanel> {
                       ?.copyWith(letterSpacing: 6),
                 ),
               ),
+              const SizedBox(height: 8),
+              if (room.peerAppVersion == null)
+                const Text('正在核对对方版本…')
+              else
+                Text(
+                  approval
+                      ? (room.peerVersionMatches
+                            ? '好友版本 ${room.peerVersionLabel}，与房主一致'
+                            : '好友版本 ${room.peerVersionLabel}，房主版本 ${room.appLabel}，不一致')
+                      : (room.peerVersionMatches
+                            ? '房主版本 ${room.peerVersionLabel}，与好友一致'
+                            : '房主版本 ${room.peerVersionLabel}，好友版本 ${room.appLabel}，不一致'),
+                  style: room.peerVersionMatches
+                      ? null
+                      : TextStyle(color: Theme.of(context).colorScheme.error),
+                ),
               if (approval)
                 FilledButton(
-                  onPressed: room.approve,
-                  child: const Text('核对一致，允许加入'),
+                  onPressed: room.peerVersionMatches ? room.approve : null,
+                  child: Text(
+                    room.peerVersionMatches ? '核对一致，允许加入' : '版本一致后才能加入',
+                  ),
                 )
               else
                 const Center(child: Text('等待对方确认…')),

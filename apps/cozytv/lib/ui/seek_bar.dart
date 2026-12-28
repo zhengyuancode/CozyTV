@@ -15,9 +15,11 @@ class CozySeekBar extends StatefulWidget {
 class _CozySeekBarState extends State<CozySeekBar> {
   double? _dragPosition;
   bool _seeking = false;
+  int _commitId = 0;
 
   Future<void> _commit(double fraction, Duration duration) async {
-    if (_seeking || duration <= Duration.zero) return;
+    if (duration <= Duration.zero) return;
+    final id = ++_commitId;
     final target = Duration(
       milliseconds: (duration.inMilliseconds * fraction).round().clamp(
         0,
@@ -28,11 +30,11 @@ class _CozySeekBarState extends State<CozySeekBar> {
     try {
       await widget.player.seek(target);
     } catch (_) {
-      if (!mounted) return;
+      if (!mounted || id != _commitId) return;
       ScaffoldMessenger.maybeOf(context)
           ?.showSnackBar(const SnackBar(content: Text('无法跳转到该位置，请稍后重试')));
     } finally {
-      if (mounted) {
+      if (mounted && id == _commitId) {
         setState(() {
           _seeking = false;
           _dragPosition = null;
@@ -57,7 +59,7 @@ class _CozySeekBarState extends State<CozySeekBar> {
           final value = milliseconds <= 0
               ? 0.0
               : (_dragPosition ?? position / milliseconds).clamp(0.0, 1.0);
-          final enabled = milliseconds > 0 && !_seeking;
+          final enabled = milliseconds > 0 && (!_seeking || widget.player is CozyPlayer);
           return StreamBuilder<Duration>(
             stream: widget.player.stream.buffer,
             initialData: widget.player.state.buffer,
@@ -91,6 +93,7 @@ class _CozySeekBarState extends State<CozySeekBar> {
                       final seconds = (duration.inSeconds * fraction).round();
                       return '${seconds ~/ 60} 分 ${seconds % 60} 秒';
                     },
+                    onChangeStart: enabled ? (_) => _commitId++ : null,
                     onChanged: enabled
                         ? (fraction) => setState(() => _dragPosition = fraction)
                         : null,

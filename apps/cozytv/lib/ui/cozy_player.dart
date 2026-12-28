@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show ValueNotifier;
 import 'package:media_kit/media_kit.dart';
 
 import 'playback_cache.dart';
@@ -31,17 +32,40 @@ class ProgrammeClock {
       ..reset();
   }
 
+  /// Pin the timeline while this player skips a break. The clock keeps
+  /// reporting the programme position until the decoder is back on it, so a
+  /// seek into the break never leaks the break's own zero-based clock.
+  void holdAt(Duration position) {
+    _anchor = position;
+    _wait
+      ..reset()
+      ..start();
+  }
+
   Duration update(Duration raw) {
     final last = _anchor;
-    if (last != null &&
-        last >= const Duration(seconds: 12) &&
-        (raw < const Duration(seconds: 3) || _wait.isRunning) &&
-        raw + const Duration(seconds: 5) < last &&
-        _wait.elapsed < const Duration(seconds: 90)) {
+    if (last == null) {
+      _anchor = raw;
+      return raw;
+    }
+    if (_wait.isRunning) {
+      // Leave the hold as soon as the clock returns to the programme timeline,
+      // or after a bounded grace so a broken stream cannot pin it forever.
+      if (raw + const Duration(seconds: 2) >= last ||
+          _wait.elapsed >= const Duration(seconds: 90)) {
+        _wait
+          ..stop()
+          ..reset();
+        _anchor = raw;
+        return raw;
+      }
+      return last;
+    }
+    if (last >= const Duration(seconds: 12) &&
+        raw + const Duration(seconds: 5) < last) {
       _wait.start();
       return last;
     }
-    reset();
     _anchor = raw;
     return raw;
   }
@@ -61,6 +85,15 @@ class CozyPlayer extends Player {
   CozyPlayer({required this.onFailure, super.platformPlayer}) {
     _errors = stream.error.listen(_handleError);
     _positionEvents = stream.position.listen((raw) {
+      // A previous seek can publish its final position after a newer
+      // backward seek was submitted. The requested landing is not an ad.
+      final expected = _expectedLanding;
+      if (expected != null && (raw - expected).abs().inMilliseconds <= 1200) {
+        _expectedLanding = null;
+        _clock.reset();
+        _clearEnd();
+      }
+      _checkEnd(raw);
       final wasHolding = _clock.holding;
       final held = _clock.update(raw);
       _lastPosition = held;
@@ -70,16 +103,109 @@ class CozyPlayer extends Player {
     _playing = stream.playing.listen((_) => _updateCache());
     _duration = stream.duration.listen((_) => _updateCache());
     _completed = stream.completed.listen((ended) {
-      if (ended) _clock.reset();
+      if (ended) {
+        _clock.reset();
+        _markEnd();
+      }
       _updateCache();
+    });
+    // A stalled demuxer stops emitting positions, so the end detector needs its
+    // own tick to notice a clock that never arrives at the declared end.
+    _endTick = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (state.playing) _checkEnd(state.position);
     });
   }
 
   final _clock = ProgrammeClock();
   final _positions = StreamController<Duration>.broadcast();
+  final _ended = StreamController<bool>.broadcast();
+  bool _endFlag = false;
+  final _tail = Stopwatch();
+  Timer? _endTick;
+  Duration _tailMark = Duration.zero;
+  Duration? _lastRaw;
+  // Some sources never reach their declared end: a playlist without an end
+  // marker, or a stream that restarts a moment before the end. mpv then never
+  // reports eof and the last seconds replay forever, so completion needs its
+  // own detector.
+  static const _endWindow = Duration(seconds: 3);
+
+  /// Completion that also covers streams which never report `eof`.
+  Stream<bool> get cozyCompleted => _ended.stream;
+
+  void _markEnd() {
+    _tail
+      ..stop()
+      ..reset();
+    if (_endFlag) return;
+    _endFlag = true;
+    _ended.add(true);
+  }
+
+  void _clearEnd() {
+    _tail
+      ..stop()
+      ..reset();
+    _tailMark = Duration.zero;
+    _lastRaw = null;
+    if (!_endFlag) return;
+    _endFlag = false;
+    _ended.add(false);
+  }
+
+  void _checkEnd(Duration raw) {
+    final total = state.duration;
+    if (total <= Duration.zero) return;
+    final previous = _lastRaw;
+    _lastRaw = raw;
+    // The clock jumps back from the end: the file is over even though the
+    // demuxer keeps waiting or replays its tail.
+    if (previous != null &&
+        previous >= total - _endWindow &&
+        raw + const Duration(seconds: 2) < previous) {
+      _markEnd();
+      return;
+    }
+    if (raw < total - _endWindow) {
+      _tail
+        ..stop()
+        ..reset();
+      _tailMark = raw;
+      return;
+    }
+    // Inside the last seconds only a finished file leaves the clock stuck, so
+    // wait for progress to stop. Buffering gets more patience than a frozen
+    // clock, and a pause is never treated as the end.
+    if (!state.playing) {
+      _tail
+        ..stop()
+        ..reset();
+      return;
+    }
+    if (raw > _tailMark + const Duration(milliseconds: 500)) {
+      _tailMark = raw;
+      _tail
+        ..reset()
+        ..start();
+      return;
+    }
+    if (!_tail.isRunning) {
+      _tail
+        ..reset()
+        ..start();
+    }
+    final patience = state.buffering
+        ? const Duration(seconds: 8)
+        : const Duration(seconds: 3);
+    if (_tail.elapsed >= patience) _markEnd();
+  }
+
   late final StreamSubscription<Duration> _positionEvents;
   Duration? _lastPosition;
   DateTime? _lastAdSkip;
+  Duration? _adAnchor;
+  int _adTry = 0;
+  Timer? _adRetry;
   final void Function(String) onFailure;
   late final StreamSubscription<String> _errors;
   StreamSubscription<Duration>? _progress;
@@ -100,9 +226,17 @@ class CozyPlayer extends Player {
   }
 
   void _closeCache() {
+    _seekSerial++;
+    resetSeek();
+    seekLoading.value = false;
     _clock.reset();
     _lastPosition = null;
     _lastAdSkip = null;
+    _adAnchor = null;
+    _adTry = 0;
+    _adRetry?.cancel();
+    _adRetry = null;
+    _clearEnd();
     _generation++;
     _cache?.dispose();
     _cache = null;
@@ -113,7 +247,12 @@ class CozyPlayer extends Player {
     _closeCache();
     final generation = _generation;
     final native = platform;
-    final cache = native is NativePlayer ? PlaybackCache.native(native) : null;
+    final cache = native is NativePlayer
+        ? PlaybackCache.native(
+            native,
+            allowWake: () => roomControlsTransport?.call() != true,
+          )
+        : null;
     await cache?.prepare();
     if (_generation != generation) return;
     await super.open(playable, play: play);
@@ -149,8 +288,15 @@ class CozyPlayer extends Player {
 
   // Intercept transport controls at the common entry point for the slider,
   // gestures, keyboard shortcuts and the media_kit buttons.
+  bool Function()? roomControlsTransport;
   bool Function()? roomAllowsPlay;
   bool Function(Duration)? roomAllowsSeek;
+  // Skipping an inserted break is decided separately: a room skips it on the
+  // host only and re-syncs the guest afterwards.
+  bool Function(Duration)? roomAdSkip;
+
+  /// True while the programme clock is pinned inside an inserted break.
+  bool get adHolding => _clock.holding;
 
   @override
   Future<void> play() async {
@@ -164,9 +310,29 @@ class CozyPlayer extends Player {
     }
   }
 
+  // A room holds both decoders paused during a seek, even if neither
+  // player emits a native buffering event. The room owns that whole hold.
+  final seekLoading = ValueNotifier(false);
+  int _seekSerial = 0;
+  Future<void>? _nativeSeek;
+  bool get seekInFlight => _nativeSeek != null;
+  Duration? _soloSeek;
+  Duration? _expectedLanding;
+  StreamSubscription<bool>? _soloBuffering;
+
+  void _finishSoloSeek() {
+    if (_soloSeek == null) return;
+    _soloSeek = null;
+    _soloBuffering?.cancel();
+    _soloBuffering = null;
+    seekLoading.value = false;
+  }
+
   Duration get retryPosition => _target ?? programmePosition;
 
   void resetSeek() {
+    _expectedLanding = null;
+    _finishSoloSeek();
     _buffer?.cancel();
     _buffer = null;
     _grace?.cancel();
@@ -178,10 +344,17 @@ class CozyPlayer extends Player {
 
   @override
   Future<void> seek(Duration duration) async {
-    if (roomAllowsSeek?.call(duration) != false) await seekLocal(duration);
+    if (roomAllowsSeek?.call(duration) == false) return;
+    await seekLocal(duration, solo: roomControlsTransport?.call() != true);
   }
 
-  Future<void> seekLocal(Duration duration, {bool quiet = false}) async {
+  Future<void> seekLocal(
+    Duration duration, {
+    bool solo = false,
+    bool quiet = false,
+    bool exact = false,
+    Duration? adBreak,
+  }) async {
     final end = state.duration;
     if (end <= Duration.zero) return;
     final target = duration < Duration.zero
@@ -189,35 +362,127 @@ class CozyPlayer extends Player {
         : duration > end
         ? end
         : duration;
+    final serial = ++_seekSerial;
     resetSeek();
-    _clock.reset();
-    _lastPosition = null;
+    if (solo) {
+      _soloSeek = target;
+      seekLoading.value = true;
+      _soloBuffering = stream.buffering.listen((buffering) {
+        if (serial == _seekSerial &&
+            !buffering &&
+            !seekInFlight &&
+            (state.position - target).abs().inMilliseconds <= 1200) {
+          _finishSoloSeek();
+        }
+      });
+    }
+    if (adBreak == null) {
+      _expectedLanding = target;
+      _adRetry?.cancel();
+      _adRetry = null;
+    }
+    // A native command cannot be cancelled. While it completes, replace
+    // queued destinations instead of starting multiple native seeks.
+    final previous = _nativeSeek;
+    if (previous != null) await previous;
+    if (serial != _seekSerial) return;
+    final done = Completer<void>();
+    _nativeSeek = done.future;
+    _clearEnd();
+    if (adBreak != null) {
+      // Skipping an inserted break keeps the programme timeline pinned; only a
+      // real seek (user or episode change) may drop it.
+      _clock.holdAt(adBreak);
+      _lastPosition = adBreak;
+    } else {
+      _clock.reset();
+      _lastPosition = null;
+    }
     _target = target;
     _monitor(target, '跳转后长时间没有缓冲进展，请重试或降低清晰度');
     try {
-      await super.seek(target);
+      final native = platform;
+      if (exact && native is NativePlayer) {
+        await native.command([
+          'seek',
+          '${target.inMilliseconds / 1000}',
+          'absolute+exact',
+        ]);
+      } else {
+        await super.seek(target);
+      }
     } catch (_) {
-      if (_target == target) {
+      if (serial == _seekSerial && _target == target) {
         if (!quiet) onFailure('无法跳转到指定位置');
         resetSeek();
+      }
+    } finally {
+      _nativeSeek = null;
+      done.complete();
+      if (serial == _seekSerial && !state.buffering &&
+          (state.position - target).abs().inMilliseconds <= 1200) {
+        _finishSoloSeek();
       }
     }
   }
 
   // An inserted break reports its own clock near zero. Re-enter the programme
   // one second past the frozen timeline position instead of playing the break
-  // or letting a relative seek restart from the break's zero.
+  // or letting a relative seek restart from the break's zero. Some breaks are
+  // longer than one second, so a retry steps further until the clock returns
+  // to the programme. The retry is bounded and never loops forever: an
+  // unseekable break simply plays out.
+  static const _adSteps = [
+    Duration(seconds: 1),
+    Duration(seconds: 3),
+    Duration(seconds: 8),
+    Duration(seconds: 20),
+    Duration(seconds: 45),
+  ];
+
   void _skipAdBreak(Duration frozen) {
-    final target = frozen + const Duration(seconds: 1);
     final now = DateTime.now();
     final previous = _lastAdSkip;
     if (previous != null &&
-        now.difference(previous) < const Duration(seconds: 5)) {
+        now.difference(previous) < const Duration(seconds: 2)) {
       return;
     }
-    if (roomAllowsSeek?.call(target) == false) return;
+    final step = _adStepFor(frozen);
+    if (step == null) return;
+    final target = frozen + step;
+    // A clock frozen at the very end means the file ended, not an inserted
+    // break. Seeking the tail again would replay it forever.
+    if (state.duration > Duration.zero &&
+        target >= state.duration - _endWindow) {
+      _markEnd();
+      return;
+    }
+    if (roomAdSkip?.call(target) == false) return;
     _lastAdSkip = now;
-    unawaited(seekLocal(target, quiet: true));
+    unawaited(seekLocal(target, quiet: true, adBreak: frozen));
+    // A break longer than this step keeps the clock pinned, so no new hold
+    // transition arrives. Retry on a timer; the step grows until it escapes or
+    // the attempts run out and the break simply plays through.
+    _adRetry?.cancel();
+    _adRetry = Timer(const Duration(milliseconds: 2200), () {
+      _adRetry = null;
+      final held = _lastPosition;
+      if (_clock.holding && held != null) _skipAdBreak(held);
+    });
+  }
+
+  // The same frozen programme position means the previous step landed inside
+  // the break: step further. Real programme progress resets the step. Null
+  // means every step was tried and the break has to play out.
+  Duration? _adStepFor(Duration frozen) {
+    final anchor = _adAnchor;
+    if (anchor == null ||
+        (frozen - anchor).abs() > const Duration(seconds: 3)) {
+      _adAnchor = frozen;
+      _adTry = 0;
+    }
+    if (_adTry >= _adSteps.length) return null;
+    return _adSteps[_adTry++];
   }
 
   // Only time out a stalled request. New buffered media renews the window.
@@ -240,6 +505,10 @@ class CozyPlayer extends Player {
       }
     });
     _progress = stream.position.listen((position) {
+      if (!seekInFlight && !state.buffering && _soloSeek == target &&
+          (position - target).abs().inMilliseconds <= 1200) {
+        _finishSoloSeek();
+      }
       if (first == null ||
           position < first! ||
           position - first! > const Duration(seconds: 2)) {
@@ -285,13 +554,19 @@ class CozyPlayer extends Player {
   @override
   Future<void> dispose() async {
     resetSeek();
+    _endTick?.cancel();
+    _endTick = null;
+    _adRetry?.cancel();
+    _adRetry = null;
     _closeCache();
     await _positionEvents.cancel();
     unawaited(_positions.close());
+    unawaited(_ended.close());
     await _playing.cancel();
     await _completed.cancel();
     await _duration.cancel();
     await _errors.cancel();
+    seekLoading.dispose();
     await super.dispose();
   }
 }

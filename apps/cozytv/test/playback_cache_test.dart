@@ -38,7 +38,9 @@ void main() {
         await tester.pump(const Duration(seconds: 1));
         expect(polls, 1);
         expect(options['cache-on-disk'], 'no');
-        expect(options['cache-secs'], '90');
+        // Playing starts at the modest adaptive tier (no speed sampler here).
+        expect(options['cache-secs'], '${mobile ? 120 : 180}');
+        expect(options['demuxer-max-bytes'], '${(mobile ? 96 : 192) << 20}');
         cache.update(paused: true);
         used = budget;
         await tester.pump(const Duration(milliseconds: 500));

@@ -1,6 +1,8 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:cozytv/engine/episode_match.dart';
+import 'package:cozytv/engine/app_update.dart';
 import 'package:cozytv/engine/room_link.dart';
 import 'package:cozytv/engine/watch_room.dart';
 import 'package:cozytv/ui/cozy_player.dart';
@@ -54,16 +56,29 @@ class _Backend extends PlatformPlayer {
     state = state.copyWith(buffering: value);
     bufferingController.add(value);
   }
+  void position(Duration at) {
+    state = state.copyWith(position: at);
+    positionController.add(at);
+  }
 
   int seeks = 0;
+  Completer<void>? seekGate;
+  // When set, a seek does not move the reported clock (an inserted ad break
+  // that resets the timeline near zero and never converges).
+  bool stick = false;
   @override
   Future<void> seek(Duration duration) async {
     seeks++;
-    state = state.copyWith(position: duration);
+    if (seekGate case final gate?) await gate.future;
+    if (!stick) state = state.copyWith(position: duration);
   }
 
+  Completer<void>? playGate;
   @override
-  Future<void> play() async => state = state.copyWith(playing: true);
+  Future<void> play() async {
+    if (playGate case final gate?) await gate.future;
+    state = state.copyWith(playing: true);
+  }
   @override
   Future<void> pause() async => state = state.copyWith(playing: false);
   @override
@@ -87,7 +102,11 @@ RoomPlayback _attach(WatchRoom room, _Backend backend, int Function() episode) {
 }
 
 WatchRoom session({bool relay = false}) {
-  final room = WatchRoom(relayOnlyForTest: relay);
+  final room = WatchRoom(
+    relayOnlyForTest: relay,
+    // Keep the peer-slow hint responsive in tests.
+    peerSlowAfter: const Duration(milliseconds: 80),
+  );
   addTearDown(room.dispose);
   return room;
 }
@@ -120,6 +139,9 @@ Future<void> connect(
   expect(b.chat('before'), isFalse);
   expect(guest.remote, isNull);
   await expectLater(RoomWire.connect(invite), throwsA(isA<SocketException>()));
+  // The approving side waits until it has verified the joining side's build.
+  await until(() => a.peerAppVersion != null);
+  expect(a.peerVersionMatches, isTrue);
   a.approve();
   await until(() => host.connected && guest.connected);
   expect(host.host, isTrue);
@@ -273,15 +295,53 @@ void main() {
         final wire = await RoomWire.connect(host.invite! as RoomInvite);
         addTearDown(wire.close);
         wire.receive = (p) {
-          if (p['op'] == 'accept') wire.send(bad);
+          if (p['op'] == 'check') {
+            wire.send({
+              'op': 'app',
+              'app': [cozyAppVersion, cozyAppBuild],
+            });
+          } else if (p['op'] == 'accept') {
+            wire.send(bad);
+          }
         };
         await until(() => host.phase == RoomPhase.approval);
+        await until(() => host.peerAppVersion != null);
         host.approve();
         await until(() => !host.active);
         expect(host.messages, isEmpty);
       },
     );
   }
+
+  test('manual sync repairs both paused decoders at the same frame once', () async {
+    final host = session(), guest = session();
+    final main = _Backend(), other = _Backend();
+    main.state = main.state.copyWith(playing: true, position: const Duration(minutes: 5));
+    final a = _attach(host, main, () => 1);
+    final b = _attach(guest, other, () => 1);
+    await connect(host, guest, owner: a);
+    await until(() => guest.remote != null);
+    b.follow();
+    await until(() => main.state.playing && other.state.playing);
+    other.buffering(true);
+    main.buffering(true);
+    await until(() => host.guestBuffering && !main.state.playing && !other.state.playing);
+    expect(host.guestWait, RoomWait.cache);
+    final before = (main.seeks, other.seeks);
+    expect(main.state.position, other.state.position);
+    expect(host.requestSync(), isTrue);
+    await Future<void>.delayed(const Duration(milliseconds: 1100));
+    expect((main.seeks, other.seeks), (before.$1 + 1, before.$2 + 1));
+    expect(main.state.playing || other.state.playing, isFalse);
+    main.buffering(false);
+    await Future<void>.delayed(const Duration(milliseconds: 600));
+    expect(main.state.playing || other.state.playing, isFalse);
+    other.buffering(false);
+    await until(() => main.state.playing && other.state.playing);
+    expect(host.guestWait, isNull);
+    expect((main.seeks, other.seeks), (before.$1 + 1, before.$2 + 1));
+    host.end();
+  });
 
   for (final byHost in [true, false]) {
     test(
@@ -332,6 +392,216 @@ void main() {
   }
 
   test(
+    'a starved follower tells the host its network is the problem',
+    () async {
+      final host = session(), guest = session();
+      final main = _Backend(), other = _Backend();
+      main.state = main.state.copyWith(
+        playing: true,
+        position: const Duration(seconds: 30),
+      );
+      final a = _attach(host, main, () => 1);
+      final b = _attach(guest, other, () => 1);
+      await connect(host, guest, owner: a);
+      b.follow();
+      await until(
+        () =>
+            host.guestReady > 0 && !guest.remote!.buffering && other.state.playing,
+      );
+      expect(host.peerSlow, isFalse);
+      other.buffering(true);
+      await until(() => host.peerSlow);
+      other.buffering(false);
+      await until(() => !host.peerSlow);
+      host.end();
+    },
+  );
+
+  test('a starved host tells the guest its network is the problem', () async {
+    final host = session(), guest = session();
+    final main = _Backend(), other = _Backend();
+    main.state = main.state.copyWith(
+      playing: true,
+      position: const Duration(seconds: 30),
+    );
+    final a = _attach(host, main, () => 1);
+    final b = _attach(guest, other, () => 1);
+    await connect(host, guest, owner: a);
+    b.follow();
+    await until(
+      () =>
+          host.guestReady > 0 && !guest.remote!.buffering && other.state.playing,
+    );
+    expect(guest.peerSlow, isFalse);
+    main.buffering(true);
+    await until(() => guest.peerSlow);
+    await Future<void>.delayed(const Duration(milliseconds: 5500));
+    expect(main.state.playing || other.state.playing, isFalse);
+    main.buffering(false);
+    await until(() => main.state.playing && other.state.playing);
+    await until(() => !guest.peerSlow);
+    host.end();
+  });
+
+  test('host catching up to the guest is not a frozen decoder', () async {
+    final host = session(), guest = session();
+    final main = _Backend(), other = _Backend();
+    main.state = main.state.copyWith(
+      playing: true,
+      position: const Duration(minutes: 5),
+    );
+    final owner = _attach(host, main, () => 1);
+    final viewer = _attach(guest, other, () => 1);
+    await connect(host, guest, owner: owner);
+    await until(() => guest.remote != null);
+    viewer.follow();
+    await until(() => main.state.playing && other.state.playing);
+    final seeks = other.seeks;
+    var held = false;
+    guest.addListener(() {
+      if (guest.remote?.buffering == true) held = true;
+    });
+    // One host update arrives just before the decoder publishes its sample.
+    const burst = Duration(seconds: 301);
+    main.position(burst);
+    await until(() => guest.remote?.position == burst.inMilliseconds);
+    other.position(burst);
+    for (var n = 2; n <= 3; n++) {
+      final at = Duration(seconds: 300 + n);
+      other.position(at);
+      await Future<void>.delayed(const Duration(milliseconds: 1100));
+      main.position(at);
+      await until(() => guest.remote?.position == at.inMilliseconds);
+      await Future<void>.delayed(const Duration(milliseconds: 650));
+      expect(held, isFalse);
+      expect(viewer.needsManualSync, isFalse);
+      expect(main.state.playing && other.state.playing, isTrue);
+      expect(other.seeks, seeks);
+    }
+    host.end();
+  });
+
+  test('moving clocks tolerate jitter across the hard seek threshold', () async {
+    final host = session(), guest = session();
+    final main = _Backend(), other = _Backend();
+    main.state = main.state.copyWith(
+      playing: true,
+      position: const Duration(minutes: 5),
+    );
+    final owner = _attach(host, main, () => 1);
+    final viewer = _attach(guest, other, () => 1);
+    await connect(host, guest, owner: owner);
+    await until(() => guest.remote != null);
+    viewer.follow();
+    await until(() => main.state.playing && other.state.playing);
+    final initial = other.seeks;
+    var held = false;
+    host.addListener(() {
+      if (host.guestBuffering) held = true;
+    });
+    for (var i = 1; i <= 8; i++) {
+      final at = Duration(milliseconds: 300000 + 500 * i);
+      // A late sample momentarily pushes a 2.6s offset past 3s.
+      other.position(at + Duration(milliseconds: i.isEven ? 3200 : 2600));
+      main.position(at);
+      await until(() => guest.remote?.position == at.inMilliseconds);
+      expect(main.state.playing && other.state.playing, isTrue);
+      expect(held, isFalse);
+      expect(other.seeks, initial);
+      expect(viewer.needsManualSync, isFalse);
+    }
+    // A consistent large offset must still trigger a single shared repair.
+    for (var i = 9; i <= 16 && !held; i++) {
+      final at = Duration(milliseconds: 300000 + 500 * i);
+      other.position(at + const Duration(seconds: 5));
+      main.position(at);
+      await until(() => held || guest.remote?.position == at.inMilliseconds);
+    }
+    await until(() => other.seeks == initial + 1);
+    await until(() => main.state.playing && other.state.playing);
+    expect(held, isTrue);
+    expect(other.state.position, main.state.position);
+    host.end();
+  });
+
+  test('a silent frozen follower cannot repeatedly chase the host', () async {
+    final host = session(), guest = session();
+    final main = _Backend(), other = _Backend();
+    main.state = main.state.copyWith(playing: true, position: const Duration(minutes: 5));
+    final a = _attach(host, main, () => 1);
+    final b = _attach(guest, other, () => 1);
+    await connect(host, guest, owner: a);
+    await until(() => guest.remote != null);
+    b.follow();
+    await until(() => main.state.playing && other.state.playing);
+    final initial = other.seeks;
+    for (var attempt = 1; attempt <= 2; attempt++) {
+      // Only the host clock moves. Neither decoder reports buffering.
+      await Future<void>.delayed(const Duration(milliseconds: 650));
+      main.position(main.state.position + const Duration(seconds: 1));
+      await until(() => !main.state.playing && host.guestReady == 0);
+      if (attempt == 1) {
+        await until(() => main.state.playing && other.state.playing);
+      }
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 1100));
+    expect(other.seeks, initial + 1);
+    expect(b.needsManualSync, isTrue);
+    expect(main.state.playing || other.state.playing, isFalse);
+    expect(host.requestSync(), isTrue);
+    await until(() => main.state.playing && other.state.playing);
+    expect(b.needsManualSync, isFalse);
+    host.end();
+  });
+
+  test('a buffering follower is not re-seeked into a blank loop', () async {
+    final host = session(), guest = session();
+    final main = _Backend(), other = _Backend();
+    main.state = main.state.copyWith(
+      playing: true,
+      position: const Duration(seconds: 30),
+    );
+    final a = _attach(host, main, () => 1);
+    final b = _attach(guest, other, () => 1);
+    await connect(host, guest, owner: a);
+    b.follow();
+    await until(
+      () =>
+          host.guestReady > 0 && !guest.remote!.buffering && other.state.playing,
+    );
+    final seeksBefore = other.seeks;
+    // The follower falls 6s behind while its decoder is still buffering. A seek
+    // here would re-blank the video and restart the buffer, so the room loops
+    // "(advance, snap back)" over a black frame. It must wait instead.
+    other.state = other.state.copyWith(
+      position: const Duration(seconds: 24),
+      buffering: true,
+    );
+    other.buffering(true);
+    await Future<void>.delayed(const Duration(seconds: 2));
+    expect(other.seeks, seeksBefore);
+    // Once the buffer fills, a single realign brings it back to the host.
+    other.buffering(false);
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    other.buffering(true);
+    expect(main.state.playing, isFalse);
+    expect(other.seeks, seeksBefore);
+    other.stick = true;
+    other.buffering(false);
+    await until(() => other.seeks > seeksBefore);
+    expect(main.state.playing || other.state.playing, isFalse);
+    expect(host.guestReady, 0);
+    await Future<void>.delayed(const Duration(milliseconds: 1600));
+    expect(other.seeks, seeksBefore + 1);
+    other.position(main.state.position);
+    await until(() => main.state.playing && other.state.playing);
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+    expect(other.state.position, main.state.position);
+    host.end();
+    await until(() => !guest.active);
+  });
+
+  test(
     'host holds for matching readiness; slow guest never chases heartbeats',
     () async {
       final host = session(), guest = session();
@@ -368,6 +638,7 @@ void main() {
             host.phase == RoomPhase.approval &&
             guest.phase == RoomPhase.waiting,
       );
+      await until(() => host.peerAppVersion != null);
       host.approve();
       await until(() => guest.remote != null);
       expect(main.state.playing, isFalse);
@@ -402,8 +673,11 @@ void main() {
       other.buffering(false);
       await until(() => main.state.playing && other.state.playing);
       expect(other.state.position, main.state.position);
+      // A follower's network stall holds the host so the two stall together and
+      // never drift apart; the follower must not be left to chase forever.
       other.buffering(true);
-      await until(() => !main.state.playing && !other.state.playing);
+      await until(() => !main.state.playing);
+      expect(other.seeks, 3);
       other.buffering(false);
       await until(() => main.state.playing && other.state.playing);
       expect(other.seeks, 3);
@@ -419,6 +693,390 @@ void main() {
       expect(other.state.playing, isTrue);
     },
   );
+
+  test('history resume waits for the actual clock even with cache beyond target', () async {
+    final host = session(), guest = session();
+    final main = _Backend(), other = _Backend();
+    main.state = main.state.copyWith(
+      duration: Duration.zero,
+      buffer: const Duration(minutes: 5, seconds: 30),
+      playing: false,
+    );
+    RoomPlayback attach(WatchRoom room, _Backend backend) {
+      final player = CozyPlayer(platformPlayer: backend, onFailure: fail);
+      addTearDown(player.dispose);
+      final playback = RoomPlayback(
+        player,
+        () => (id: 1, title: '故事', match: const CozyEpisodeMatch()),
+        session: room,
+      );
+      addTearDown(playback.dispose);
+      return playback;
+    }
+
+    final owner = attach(host, main), viewer = attach(guest, other);
+    await connect(host, guest, owner: owner);
+    const resume = Duration(minutes: 5);
+    owner.prepareOpen(play: true, start: resume);
+    main.state = main.state.copyWith(duration: const Duration(minutes: 40));
+    await until(() => guest.remote != null);
+    expect(guest.remote!.position, resume.inMilliseconds);
+    main.position(resume);
+    other.stick = true;
+    other.state = other.state.copyWith(buffer: const Duration(minutes: 6));
+    viewer.follow();
+    await until(() => other.seeks == 1);
+    await Future<void>.delayed(const Duration(milliseconds: 3500));
+    expect(host.guestReady, 0);
+    expect(main.state.playing || other.state.playing, isFalse);
+    expect(other.seeks, 1);
+    other.position(const Duration(minutes: 5));
+    await until(() => main.state.playing && other.state.playing);
+    expect(viewer.following, isTrue);
+    host.end();
+    await until(() => !guest.active);
+  });
+
+  testWidgets('guest joining after controls mount sees the ad notice', (tester) async {
+    final dm = CozyDanmaku();
+    addTearDown(dm.dispose);
+    final guest = session()..phase = RoomPhase.connected;
+    await tester.pumpWidget(MaterialApp(home: Center(child: dm.roomStatus())));
+    const notice = '正在跳过广告，请稍后…';
+    expect(find.text(notice), findsNothing);
+    guest.remote = const RoomFrame(
+      title: '故事',
+      episode: 1,
+      season: null,
+      revision: 1,
+      sync: 2,
+      position: 301000,
+      duration: 2400000,
+      rate: 1,
+      playing: false,
+      buffering: true,
+      afterAd: true,
+    );
+    dm.roomPlayback = _attach(guest, _Backend(), () => 1);
+    await tester.pump();
+    expect(dm.roomPlayback!.landingDetails, isNotNull);
+    expect(find.text('正在对齐播放进度，请稍后…'), findsNothing);
+    guest.markAdSkipping(true);
+    await tester.pump();
+    expect(find.text(notice), findsOneWidget);
+    guest.markAdSkipping(false);
+    await tester.pump(const Duration(milliseconds: 1501));
+    expect(find.text(notice), findsNothing);
+    dm.roomPlayback!.dispose();
+  });
+
+  test('only the newest drag survives a pending seek and sync taps', () async {
+    final host = session(), guest = session();
+    final main = _Backend(), other = _Backend();
+    main.state = main.state.copyWith(playing: true);
+    RoomPlayback attach(WatchRoom room, _Backend backend) {
+      final player = CozyPlayer(platformPlayer: backend, onFailure: fail);
+      addTearDown(player.dispose);
+      final playback = RoomPlayback(
+        player,
+        () => (id: 1, title: '故事', match: const CozyEpisodeMatch()),
+        session: room,
+      );
+      addTearDown(playback.dispose);
+      return playback;
+    }
+    final owner = attach(host, main), viewer = attach(guest, other);
+    final a = owner.player as CozyPlayer, b = viewer.player as CozyPlayer;
+    await connect(host, guest, owner: owner);
+    await until(() => guest.remote != null);
+    viewer.follow();
+    await until(() => main.state.playing && other.state.playing);
+    final firstHost = main.seekGate = Completer<void>();
+    final firstGuest = other.seekGate = Completer<void>();
+    final first = a.seek(const Duration(seconds: 90));
+    await until(() => other.seeks == 1);
+    expect(a.seekLoading.value && b.seekLoading.value, isTrue);
+    final second = a.seek(const Duration(seconds: 60));
+    const target = Duration(seconds: 20);
+    final last = a.seek(target);
+    final round = owner.syncRound;
+    await until(() => guest.remote?.sync == round);
+    expect(host.requestSync(), isFalse);
+    expect(guest.requestSync(), isFalse);
+    expect(main.seeks, 1);
+    firstHost.complete();
+    await Future.wait([first, second, last]);
+    expect(main.seeks, 2);
+    expect(main.state.position, target);
+    other.buffering(true);
+    firstGuest.complete();
+    await until(() => other.state.position == target);
+    expect(other.seeks, 2);
+    await Future<void>.delayed(const Duration(milliseconds: 600));
+    expect(main.state.playing || other.state.playing, isFalse);
+    expect(a.seekLoading.value && b.seekLoading.value, isTrue);
+    expect(host.requestSync(), isFalse);
+    other.buffering(false);
+    await until(() => main.state.playing && other.state.playing);
+    expect(a.seekLoading.value || b.seekLoading.value, isFalse);
+    expect(owner.syncRound, round);
+    expect(main.state.position, target);
+    expect(other.state.position, target);
+    await until(() => host.canSync && guest.canSync);
+
+    // A missed landing may be retried, but a later drag supersedes the
+    // repair even if its native command is still outstanding.
+    main.stick = true;
+    await a.seek(const Duration(seconds: 70));
+    await until(() => guest.remote?.position == 70000 && guest.canSync);
+    expect(main.state.playing || other.state.playing, isFalse);
+    final retry = main.seekGate = Completer<void>();
+    main.stick = false;
+    final count = main.seeks;
+    expect(guest.requestSync(), isTrue);
+    await until(() => main.seeks == count + 1);
+    expect(host.requestSync(), isFalse);
+    const latest = Duration(seconds: 40);
+    final finalSeek = a.seek(latest);
+    retry.complete();
+    await finalSeek;
+    await until(() => main.state.playing && other.state.playing);
+    expect(main.state.position, latest);
+    expect(other.state.position, latest);
+    expect(a.seekLoading.value || b.seekLoading.value, isFalse);
+    host.end();
+  });
+
+  test('after history playback a seek across a gap confirms both paused outputs', () async {
+    final host = session(), guest = session();
+    final main = _Backend(), other = _Backend();
+    RoomPlayback attach(WatchRoom room, _Backend backend) {
+      final player = CozyPlayer(platformPlayer: backend, onFailure: fail);
+      addTearDown(player.dispose);
+      final playback = RoomPlayback(
+        player,
+        () => (id: 1, title: '故事', match: const CozyEpisodeMatch()),
+        session: room,
+      );
+      addTearDown(playback.dispose);
+      return playback;
+    }
+
+    final owner = attach(host, main), viewer = attach(guest, other);
+    await connect(host, guest, owner: owner);
+    const resume = Duration(minutes: 2);
+    owner.prepareOpen(play: true, start: resume);
+    main.position(resume);
+    await until(() => guest.remote?.position == resume.inMilliseconds);
+    viewer.follow();
+    await until(() => main.state.playing && other.state.playing);
+    final last = owner.syncRound;
+    main.stick = other.stick = true;
+    await owner.player.seek(const Duration(minutes: 5));
+    await until(() => guest.remote!.sync > last && !other.state.playing);
+    final round = owner.syncRound;
+    expect(guest.remote!.afterAd, isFalse);
+    // A failed seek can leave both on the old frame.
+    await Future<void>.delayed(const Duration(milliseconds: 1700));
+    expect(owner.syncRound, round);
+    expect(main.state.playing || other.state.playing, isFalse);
+    const actual = Duration(seconds: 308);
+    main.position(actual);
+    other.position(const Duration(seconds: 311));
+    await until(() => host.guestLanding?.position == 311000);
+    expect(owner.landingDetails, contains('好友 311.000 秒'));
+    expect(main.state.playing || other.state.playing, isFalse);
+    other.buffering(true);
+    other.position(actual);
+    await until(() => host.guestWait == RoomWait.cache);
+    expect(host.guestLanding, isNull);
+    expect(owner.syncRound, round);
+    other.buffering(false);
+    await until(() => main.state.playing && other.state.playing);
+    expect(owner.syncRound, round + 1);
+    expect(guest.remote!.position, actual.inMilliseconds);
+    host.end();
+  });
+
+  for (final scenario in [
+    'normal',
+    'miss',
+    'same frame',
+    'different frames',
+    'fast skip after drag',
+    'guest ready first',
+  ]) {
+    test('a break is skipped on the host only: $scenario', () async {
+      final host = session(), guest = session();
+      final main = _Backend(), other = _Backend();
+
+      main.state = main.state.copyWith(
+        position: const Duration(minutes: 5),
+        playing: true,
+      );
+      other.state = other.state.copyWith(
+        position: const Duration(minutes: 5),
+        playing: true,
+      );
+      RoomPlayback attach(WatchRoom room, _Backend backend) {
+        final player = CozyPlayer(platformPlayer: backend, onFailure: fail);
+        addTearDown(player.dispose);
+        final playback = RoomPlayback(
+          player,
+          () => (id: 1, title: '故事', match: const CozyEpisodeMatch()),
+          session: room,
+        );
+        addTearDown(playback.dispose);
+        return playback;
+      }
+
+      final owner = attach(host, main), viewer = attach(guest, other);
+      await connect(host, guest, owner: owner);
+      await until(() => guest.remote != null);
+      var sawSkip = false;
+      var staleRelease = false;
+      final initialSync = guest.remote!.sync;
+      guest.addListener(() {
+        final frame = guest.remote;
+        if (frame == null) return;
+        if (frame.skip && guest.adSkipping) sawSkip = true;
+        if (sawSkip && !frame.skip && frame.sync == initialSync) {
+          staleRelease = true;
+        }
+      });
+      viewer.follow();
+      await until(() => other.state.playing && host.guestFollowing);
+      final fast = scenario == 'fast skip after drag';
+      if (fast) {
+        await owner.player.seek(const Duration(seconds: 298));
+        await until(() => guest.remote!.sync > initialSync && main.state.playing && other.state.playing);
+      }
+      main.position(const Duration(minutes: 5));
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+
+      final round = guest.remote!.sync;
+      final seeks = other.seeks;
+      // The inserted break reports its own clock near zero.
+      main.position(const Duration(seconds: 1));
+      await until(() => host.adSkipping);
+      expect(host.showAdNotice, isTrue);
+      if (fast) {
+        main.position(const Duration(seconds: 301));
+        await until(() => guest.remote!.afterAd);
+        expect(guest.remote!.skip, isFalse);
+        expect(guest.showAdNotice, isTrue);
+        await until(() => main.state.playing && other.state.playing);
+        expect(host.showAdNotice, isTrue);
+        await until(() => !guest.showAdNotice && !host.showAdNotice);
+        host.end();
+        return;
+      }
+      // The host announces its own skip, so the guest shows the same state even
+      // though its own decoder never saw the break's zero clock.
+      await until(() => guest.adSkipping && guest.remote!.skip);
+      await Future<void>.delayed(const Duration(milliseconds: 600));
+      expect(guest.remote!.sync, round, reason: '跳广告不应该给好友发新一轮');
+      expect(other.seeks, seeks, reason: '好友不参与跳广告');
+      expect(guest.remote!.position, 300000);
+      expect(guest.remote!.playing, isFalse);
+      expect(other.state.playing, isFalse);
+      expect(main.state.playing, isTrue, reason: '房主自己跳广告不停播');
+
+      final miss = scenario == 'miss';
+      // The first follower seek completes but the decoder stays on the ad
+      // clock. It must not report ready or chase a moving target.
+      if (miss) {
+        other.position(const Duration(seconds: 2));
+        other.stick = true;
+      }
+      // The host's clock returns to the programme one second further on.
+      main.position(const Duration(minutes: 5, seconds: 1));
+      await until(() => guest.remote!.sync > round && other.seeks == seeks + 1);
+      expect(sawSkip, isTrue);
+      expect(staleRelease, isFalse);
+      if (scenario == 'guest ready first') {
+        main.buffering(true);
+        await until(() => host.guestReady == owner.syncRound);
+        await Future<void>.delayed(const Duration(milliseconds: 1700));
+        expect(guest.adSkipping || host.adSkipping, isFalse);
+        expect(guest.showAdNotice, isTrue);
+        expect(host.showAdNotice, isTrue);
+        expect(main.state.playing || other.state.playing, isFalse);
+        final resume = other.playGate = Completer<void>();
+        main.buffering(false);
+        await until(() => guest.remote!.playing);
+        expect(guest.showAdNotice, isTrue);
+        expect(other.state.playing, isFalse);
+        resume.complete();
+        await until(() => main.state.playing && other.state.playing);
+        await until(() => !host.showAdNotice && !guest.showAdNotice);
+        expect(other.seeks, seeks + 1);
+        host.end();
+        return;
+      }
+      if (scenario == 'different frames') {
+        main.stick = other.stick = true;
+        main.position(const Duration(minutes: 5, seconds: 4));
+        other.position(const Duration(minutes: 5, seconds: 7));
+        final syncing = guest.remote!.sync;
+        await until(() => host.guestLanding?.position == 307000);
+        expect(owner.landingDetails, contains('好友 307.000 秒'));
+        expect(guest.adSkipping, isFalse);
+        await Future<void>.delayed(const Duration(milliseconds: 2700));
+        expect(guest.remote!.sync, syncing);
+        expect(main.state.playing || other.state.playing, isFalse);
+        expect(host.guestReady, 0);
+        other.buffering(true);
+        other.position(const Duration(minutes: 5, seconds: 4));
+        await until(() => host.guestWait == RoomWait.cache);
+        expect(host.guestLanding, isNull);
+        expect(main.state.playing || other.state.playing, isFalse);
+        other.buffering(false);
+        await until(() => main.state.playing && other.state.playing);
+        expect(guest.remote!.sync, syncing + 1);
+        host.end();
+        return;
+      }
+      if (scenario == 'same frame') {
+        // Both decoders settle at the next playable frame, not at the
+        // intermediate time-pos the host announced during the seek.
+        const actual = Duration(minutes: 5, seconds: 4);
+        main.stick = other.stick = true;
+        main.position(actual);
+        other.position(actual);
+        await until(() => main.state.playing && other.state.playing);
+        expect(main.state.position, actual);
+        expect(other.state.position, actual);
+        expect(guest.remote!.position, actual.inMilliseconds);
+        expect(guest.adSkipping, isFalse);
+        host.end();
+        return;
+      }
+      expect(guest.adSkipping, isFalse);
+      expect(host.guestReady, 0);
+      final hostSeeks = main.seeks;
+      if (miss) {
+        // The host clock also settles on the wrong segment after pausing.
+        main.state = main.state.copyWith(position: const Duration(minutes: 5, seconds: 4));
+        other.buffering(true);
+        await Future<void>.delayed(const Duration(milliseconds: 1800));
+        expect(other.seeks, seeks + 1);
+        expect(guest.showAdNotice && host.showAdNotice, isTrue);
+        expect(main.state.playing || other.state.playing, isFalse);
+        other.stick = false;
+        other.buffering(false);
+      }
+      await until(() => main.state.playing && other.state.playing);
+      expect(main.seeks, hostSeeks + (miss ? 1 : 0));
+      expect(main.state.position, other.state.position);
+      expect(other.seeks, seeks + (miss ? 2 : 1));
+      expect(guest.adSkipping, isFalse);
+      expect(host.adSkipping, isFalse);
+      expect(other.state.position, const Duration(minutes: 5, seconds: 1));
+      host.end();
+      await until(() => !guest.active);
+    });
+  }
 
   test('opt-in playback, seek, pause on buffering, rate and stop following on episode change', () async {
     final host = session(), guest = session();
@@ -843,24 +1501,25 @@ void main() {
     );
   }
 
-  testWidgets('host sees a prompt to switch sources when the guest cannot enter', (
-    tester,
-  ) async {
-    final host = session()
-      ..phase = RoomPhase.connected
-      ..host = true
-      ..guestUnavailable = true;
-    final playback = _attach(host, _Backend(), () => 1);
-    await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(body: RoomChat(room: playback.room)),
-      ),
-    );
-    expect(find.text('好友片源检查失败，无法进入当前片源，请换一个片源'), findsOneWidget);
-    expect(find.text('换片源'), findsOneWidget);
-    expect(find.text('好友片源检查失败'), findsOneWidget);
-    await tester.pumpWidget(const SizedBox());
-  });
+  testWidgets(
+    'host sees a prompt to switch sources when the guest cannot enter',
+    (tester) async {
+      final host = session()
+        ..phase = RoomPhase.connected
+        ..host = true
+        ..guestUnavailable = true;
+      final playback = _attach(host, _Backend(), () => 1);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(body: RoomChat(room: playback.room)),
+        ),
+      );
+      expect(find.text('好友片源检查失败，无法进入当前片源，请换一个片源'), findsOneWidget);
+      expect(find.text('换片源'), findsOneWidget);
+      expect(find.text('好友片源检查失败'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
 
   testWidgets('small screen accepts plain chat and clears it when leaving', (
     tester,
@@ -896,50 +1555,63 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
-  test('exchange chunked source fingerprints and live intersection updates', () async {
-    final host = session(), guest = session();
-    String key(int id) => id.toRadixString(16).padLeft(64, '0');
-    final shared = [for (var i = 0; i < 90; i++) key(i)];
-    final hostOnly = key(1001), guestOnly = key(1002);
-    host.setLocalSourceKeys([...shared, hostOnly]);
-    guest.setLocalSourceKeys([...shared.take(70), guestOnly]);
-    await connect(host, guest);
-    final expected = shared.take(70).toSet();
-    expect(host.sharedSourceKeys, expected);
-    expect(guest.sharedSourceKeys, expected);
-    expect(host.peerSupportsSources && guest.peerSupportsSources, isTrue);
+  test(
+    'exchange chunked source fingerprints and live intersection updates',
+    () async {
+      final host = session(), guest = session();
+      String key(int id) => id.toRadixString(16).padLeft(64, '0');
+      final shared = [for (var i = 0; i < 90; i++) key(i)];
+      final hostOnly = key(1001), guestOnly = key(1002);
+      host.setLocalSourceKeys([...shared, hostOnly]);
+      guest.setLocalSourceKeys([...shared.take(70), guestOnly]);
+      await connect(host, guest);
+      final expected = shared.take(70).toSet();
+      expect(host.sharedSourceKeys, expected);
+      expect(guest.sharedSourceKeys, expected);
+      expect(host.peerSupportsSources && guest.peerSupportsSources, isTrue);
 
-    guest.setLocalSourceKeys([shared[0], guestOnly]);
-    await until(() => host.sharedSourceKeys.length == 1);
-    await until(() => guest.sharedSourceKeys.length == 1);
-    expect(host.sharedSourceKeys, {shared[0]});
-    expect(guest.sharedSourceKeys, {shared[0]});
+      guest.setLocalSourceKeys([shared[0], guestOnly]);
+      await until(() => host.sharedSourceKeys.length == 1);
+      await until(() => guest.sharedSourceKeys.length == 1);
+      expect(host.sharedSourceKeys, {shared[0]});
+      expect(guest.sharedSourceKeys, {shared[0]});
 
-    host.setLocalSourceKeys([hostOnly]);
-    await until(() => host.sharedSourceKeys.isEmpty);
-    await until(() => guest.sharedSourceKeys.isEmpty);
+      host.setLocalSourceKeys([hostOnly]);
+      await until(() => host.sharedSourceKeys.isEmpty);
+      await until(() => guest.sharedSourceKeys.isEmpty);
 
-    final many = [
-      for (var i = 0; i < 450; i++) key(10000 + i),
-    ];
-    host.setLocalSourceKeys(many);
-    guest.setLocalSourceKeys(many);
-    await until(() =>
-        host.sharedSourceKeys.length == 400 &&
-        guest.sharedSourceKeys.length == 400);
-    expect(guest.sharedSourceKeys, host.sharedSourceKeys);
-    expect(host.connected && guest.connected, isTrue);
-  });
+      final many = [for (var i = 0; i < 450; i++) key(10000 + i)];
+      host.setLocalSourceKeys(many);
+      guest.setLocalSourceKeys(many);
+      await until(
+        () =>
+            host.sharedSourceKeys.length == 400 &&
+            guest.sharedSourceKeys.length == 400,
+      );
+      expect(guest.sharedSourceKeys, host.sharedSourceKeys);
+      expect(host.connected && guest.connected, isTrue);
+    },
+  );
 
   for (final bad in [
-    {'op': 'sources', 'part': 0, 'total': 1, 'keys': ['bad']},
+    {
+      'op': 'sources',
+      'part': 0,
+      'total': 1,
+      'keys': ['bad'],
+    },
     {
       'op': 'sources',
       'part': 0,
       'total': 1,
       'keys': ['a' * 64, 'a' * 64],
     },
-    {'op': 'sources', 'part': 1, 'total': 2, 'keys': ['a' * 64]},
+    {
+      'op': 'sources',
+      'part': 1,
+      'total': 2,
+      'keys': ['a' * 64],
+    },
     {'op': 'sources', 'part': 0, 'total': 11, 'keys': []},
     {
       'op': 'sources',
@@ -948,7 +1620,13 @@ void main() {
       'keys': ['a' * 64],
       'shared': true,
     },
-    {'op': 'sources', 'part': 0, 'total': 1, 'keys': ['a' * 64], 'extra': 1},
+    {
+      'op': 'sources',
+      'part': 0,
+      'total': 1,
+      'keys': ['a' * 64],
+      'extra': 1,
+    },
   ]) {
     test('reject invalid source list packet $bad', () async {
       final host = session();
@@ -956,60 +1634,88 @@ void main() {
       final wire = await RoomWire.connect(host.invite! as RoomInvite);
       addTearDown(wire.close);
       wire.receive = (p) {
-        if (p['op'] == 'accept') wire.send(bad);
+        if (p['op'] == 'check') {
+          wire.send({
+            'op': 'app',
+            'app': [cozyAppVersion, cozyAppBuild],
+          });
+        } else if (p['op'] == 'accept') {
+          wire.send(bad);
+        }
       };
       await until(() => host.phase == RoomPhase.approval);
+      await until(() => host.peerAppVersion != null);
       host.approve();
       await until(() => !host.active);
     });
   }
 
-  test('host detach enters lobby and a new selection resumes the room', () async {
-    final host = session(), guest = session();
-    final main = _Backend(), other = _Backend();
-    main.state = main.state.copyWith(
-      position: const Duration(seconds: 20),
-      playing: true,
-    );
-    var episode = 1;
-    final owner = _attach(host, main, () => episode);
-    final viewer = _attach(guest, other, () => 1);
-    await connect(host, guest, owner: owner);
-    await until(() => guest.remote != null);
-    viewer.follow();
-    await until(() => host.guestFollowing && other.state.playing);
-
-    owner.dispose();
-    await until(() => host.hostSelecting && guest.hostSelecting);
-    expect(host.active && guest.active, isTrue);
-    expect(host.connected && guest.connected, isTrue);
-    expect(guest.remote, isNull);
-    expect(viewer.following, isFalse);
-    expect(other.state.playing, isFalse);
-
-    episode = 2;
-    final nextBackend = _Backend()
-      ..state = main.state.copyWith(
-        position: const Duration(seconds: 12),
+  test(
+    'host detach enters lobby and a new selection resumes the room',
+    () async {
+      final host = session(), guest = session();
+      final main = _Backend(), other = _Backend();
+      main.state = main.state.copyWith(
+        position: const Duration(seconds: 20),
         playing: true,
       );
-    final next = _attach(host, nextBackend, () => episode);
-    expect(host.attachBroadcaster(next), isTrue);
-    await until(
-      () =>
-          !host.hostSelecting &&
-          !guest.hostSelecting &&
-          guest.remote?.episode == 2,
-    );
-    expect(guest.remote!.position, 12000);
-    expect(host.connected && guest.connected, isTrue);
+      var episode = 1;
+      final owner = _attach(host, main, () => episode);
+      final viewer = _attach(guest, other, () => 1);
+      await connect(host, guest, owner: owner);
+      await until(() => guest.remote != null);
+      viewer.follow();
+      await until(() => host.guestFollowing && other.state.playing);
 
+      owner.dispose();
+      await until(() => host.hostSelecting && guest.hostSelecting);
+      expect(host.active && guest.active, isTrue);
+      expect(host.connected && guest.connected, isTrue);
+      expect(guest.remote, isNull);
+      expect(viewer.following, isFalse);
+      expect(other.state.playing, isFalse);
+
+      episode = 2;
+      final nextBackend = _Backend()
+        ..state = main.state.copyWith(
+          position: const Duration(seconds: 12),
+          playing: true,
+        );
+      final next = _attach(host, nextBackend, () => episode);
+      expect(host.attachBroadcaster(next), isTrue);
+      await until(
+        () =>
+            !host.hostSelecting &&
+            !guest.hostSelecting &&
+            guest.remote?.episode == 2,
+      );
+      expect(guest.remote!.position, 12000);
+      expect(host.connected && guest.connected, isTrue);
+
+      host.end();
+      await until(() => !guest.active);
+      expect(host.active, isFalse);
+    },
+  );
+
+  test('frames arriving before the handler is attached are replayed', () async {
+    final host = session();
+    await host.create(InternetAddress.loopbackIPv4, hosting: true);
+    final wire = await RoomWire.connect(host.invite! as RoomInvite);
+    addTearDown(wire.close);
+    // The listener sends `check` the moment it accepts the socket, which can
+    // beat the joining side's attach (especially on a relay). That frame used
+    // to be dropped and the guest waited forever for a pairing code.
+    await until(() => host.phase == RoomPhase.approval);
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    final seen = <String>[];
+    wire.receive = (p) => seen.add('${p['op']}');
+    expect(seen, contains('check'));
+    expect(host.active, isTrue);
     host.end();
-    await until(() => !guest.active);
-    expect(host.active, isFalse);
   });
 
-  test('new host never sends capability packets to an old client', () async {
+  test('host refuses a peer that does not advertise its build', () async {
     final host = session();
     final owner = _attach(host, _Backend(), () => 1);
     await host.create(
@@ -1022,23 +1728,54 @@ void main() {
     final seen = <String>[];
     wire.receive = (p) => seen.add('${p['op']}');
     await until(() => host.phase == RoomPhase.approval);
+    // An old peer never replies with `app`, so its build cannot be verified.
     host.approve();
-    await until(() => host.connected);
-    seen.clear();
-    host.detachBroadcaster(owner);
-    await Future<void>.delayed(const Duration(milliseconds: 120));
-    expect(host.connected, isTrue);
+    await until(() => !host.active);
+    expect(host.connected, isFalse);
+    expect(host.notice, contains('版本'));
+    // Nothing capability-shaped is ever sent to an unverified peer.
     expect(seen, isNot(contains('lobby')));
     expect(seen, isNot(contains('sources')));
-    host.end();
+  });
+
+  test('host refuses a peer on a different build and tells it why', () async {
+    final host = session();
+    await host.create(InternetAddress.loopbackIPv4, hosting: true);
+    final wire = await RoomWire.connect(host.invite! as RoomInvite);
+    addTearDown(wire.close);
+    String? why;
+    wire.receive = (p) {
+      if (p['op'] == 'check') {
+        wire.send({
+          'op': 'app',
+          'app': ['0.0.1', 1],
+        });
+      } else if (p['op'] == 'bye') {
+        final reason = p['why'];
+        if (reason is String) why = reason;
+      }
+    };
+    // The host approves/refuses as soon as it sees our `app`, so it can leave
+    // `approval` before the first poll. Just wait for the refusal.
+    await until(() => !host.active);
+    expect(host.connected, isFalse);
+    expect(host.notice, contains('版本不一致'));
+    await until(() => why != null);
+    expect(why, contains('版本不一致'));
+    expect(why, contains('版本不一致'));
   });
 
   const library = String.fromEnvironment('COZYTV_LIBMPV');
   const ffmpeg = String.fromEnvironment('COZYTV_FFMPEG');
   if (library.isEmpty || ffmpeg.isEmpty) return;
   const transport = String.fromEnvironment('COZYTV_TEST_IROH');
-  for (final relay in [false, if (transport.isNotEmpty) true]) {
-    final route = relay ? 'encrypted public relay' : 'reverse IPv6';
+  for (final (relay, dropVideo) in [
+    (false, false),
+    (false, true),
+    if (transport.isNotEmpty) (true, false),
+  ]) {
+    final route = relay ? 'encrypted public relay'
+        : dropVideo ? 'IPv6 with video interruptions' : 'reverse IPv6';
     test(
       'two independent mpv players follow pause, seek and resume over $route',
       () async {
@@ -1052,6 +1789,8 @@ void main() {
           'lavfi',
           '-i',
           'testsrc2=size=160x90:rate=24',
+          // Keep the media clock alive when the video track is disabled.
+          if (dropVideo) ...['-f', 'lavfi', '-i', 'anullsrc=r=44100:cl=stereo'],
           '-t',
           '60',
           '-c:v',
@@ -1103,6 +1842,7 @@ void main() {
                 guest.phase == RoomPhase.waiting,
           );
           expect(host.code, guest.code);
+          await until(() => host.peerAppVersion != null);
           host.approve();
           await until(() => guest.connected);
           expect(guest.relayed && host.relayed, isTrue);
@@ -1110,13 +1850,54 @@ void main() {
           await connect(host, guest, owner: a, reverse: true);
         }
         await until(() => guest.remote != null);
+        // A player can report the target time while video output is still
+        // unavailable. Simulate that state with the real decoder.
+        final guestNative = b.player.platform! as NativePlayer;
+        if (dropVideo) {
+          await guestNative.setProperty('vid', 'no');
+          await a.player.play();
+        }
         b.follow();
+        if (dropVideo) {
+          await until(() => b.player.state.position.inMilliseconds >= 11900);
+          await Future<void>.delayed(const Duration(milliseconds: 1200));
+          expect(host.guestReady, 0);
+          expect(a.player.state.playing || b.player.state.playing, isFalse);
+          await guestNative.setProperty('vid', 'auto');
+        }
         await until(() => clocks[guest]!.positionMs >= 11900);
         int danmakuMs(WatchRoom room) =>
             clocks[room]!.positionMs - clocks[room]!.settings.offsetMs;
         expect(danmakuMs(guest), closeTo(danmakuMs(host), 200));
-        await a.player.play();
+        if (!dropVideo) {
+          await until(() => host.guestReady > 0 && !guest.remote!.buffering);
+          // Reproduce media_kit retaining core-idle after a paused seek.
+          // The actual native players have a frame and full cache.
+          final hostNative = a.player.platform! as NativePlayer;
+          for (final native in [hostNative, guestNative]) {
+            native.state = native.state.copyWith(buffering: true);
+          }
+          await Future<void>.delayed(const Duration(milliseconds: 1200));
+          await until(() => host.guestReady > 0 && !guest.remote!.buffering);
+          var started = false;
+          var pausedAgain = false;
+          void observe() {
+            if (guest.remote?.playing == true) started = true;
+            if (started && guest.remote?.buffering == true) pausedAgain = true;
+          }
+          guest.addListener(observe);
+          await a.player.play();
+          await until(() => b.player.state.position.inMilliseconds > 12400);
+          guest.removeListener(observe);
+          expect(pausedAgain, isFalse);
+        }
         await until(() => b.player.state.position.inMilliseconds > 12400);
+        if (dropVideo) {
+          await guestNative.setProperty('vid', 'no');
+          await until(() => !a.player.state.playing && host.guestReady == 0);
+          await guestNative.setProperty('vid', 'auto');
+          await until(() => a.player.state.playing && b.player.state.playing);
+        }
 
         await a.player.pause();
         await until(() => !b.player.state.playing);
@@ -1153,6 +1934,18 @@ void main() {
               b.player.state.position.inMilliseconds > 44500,
         );
 
+        // Simulate a follower clock falling behind without a buffering flag.
+        final playingRound = guest.remote!.sync;
+        await (b.player as CozyPlayer).seekLocal(const Duration(seconds: 35), exact: true);
+        await until(() => host.guestReady == 0 && !a.player.state.playing);
+        await until(
+          () =>
+              host.guestReady == playingRound &&
+              a.player.state.playing &&
+              b.player.state.playing &&
+              b.player.state.position.inMilliseconds > 45000,
+        );
+        expect(guest.remote!.sync, playingRound);
         expect(
           (a.player.state.position - b.player.state.position)
               .abs()

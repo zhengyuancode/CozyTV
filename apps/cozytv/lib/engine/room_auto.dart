@@ -103,6 +103,7 @@ class AutoRoom implements RoomServer {
       }
       if (region == null || _closed) throw StateError('no relay');
       invite = AutoInvite._(region!, _encode(ep.id.asBytes()), _secret());
+      devLog('relay', 'home relay ready: $region');
     } finally {
       await status.cancel();
     }
@@ -132,6 +133,11 @@ class AutoRoom implements RoomServer {
     final pipe = _QuicPipe(conn, send, recv, relayOnlyForTest)..owner = ep;
     _endpoint = null;
     final wire = RoomWire._auto(pipe);
+    devLog(
+      'relay',
+      'joined ${link._region} (relayed=${wire.relayed}, '
+          'paths=${conn.paths.length})',
+    );
     wire.send({'op': 'join', 'token': link._token});
     return wire;
   }
@@ -151,7 +157,8 @@ class AutoRoom implements RoomServer {
           continue;
         }
         unawaited(_admit(ep, incoming, accept));
-      } catch (_) {
+      } catch (error) {
+        devLog('relay', 'accept loop error: $error');
         if (_closed || ep.isClosed) return;
         await Future<void>.delayed(const Duration(milliseconds: 250));
       }
@@ -195,7 +202,8 @@ class AutoRoom implements RoomServer {
         wire.authenticated();
         accept(wire);
       };
-    } catch (_) {
+    } catch (error) {
+      devLog('relay', 'admit failed: $error');
       conn?.close();
     } finally {
       _connecting--;
@@ -262,6 +270,8 @@ class _QuicPipe {
       await send.writeAll(bytes).timeout(const Duration(seconds: 10));
       writing = false;
       if (!wire._closed) wire._flush();
+      // A frame queued behind this write still needs its own pass.
+      if (wire._closing && wire._out.isEmpty && !writing) wire.close();
     } catch (_) {
       wire.close();
     }

@@ -9,6 +9,8 @@ import 'package:basic_utils/basic_utils.dart' as utils;
 import 'package:crypto/crypto.dart';
 import 'package:iroh_quic/iroh_quic.dart' as quic;
 
+import 'dev_log.dart';
+
 part 'room_auto.dart';
 
 String _encode(List<int> bytes) => base64Url.encode(bytes).replaceAll('=', '');
@@ -217,12 +219,44 @@ class RoomWire {
   int _count = 0;
   Timer? _deadline;
   bool _closed = false;
-  void Function(RoomPacket)? receive;
+  // Frames can arrive before the owner has attached its handler: the listener
+  // sends `check` the moment it accepts a connection, which may beat the
+  // joining side's `attach`. Dropping (or closing on) those frames left the
+  // guest permanently showing "正在建立加密连接…" with no pairing code, so hold
+  // a few frames and replay them once `receive` is installed.
+  static const _earlyCap = 8;
+  final _early = <RoomPacket>[];
+  void Function(RoomPacket)? _onPacket;
+  void Function(RoomPacket)? get receive => _onPacket;
+  set receive(void Function(RoomPacket)? handler) {
+    _onPacket = handler;
+    if (handler == null || _early.isEmpty) return;
+    final queued = List<RoomPacket>.of(_early);
+    _early.clear();
+    for (final packet in queued) {
+      if (_closed) return;
+      handler(packet);
+    }
+  }
+
   void Function()? disconnected;
 
   void authenticated() {
     _deadline?.cancel();
     _deadline = null;
+  }
+
+  Timer? _flushDeadline;
+  bool _closing = false;
+
+  /// Close once queued frames reach the transport. A relay stream writes
+  /// asynchronously, so closing right after a final `bye` can drop it.
+  void closeAfterFlush() {
+    if (_closed || _closing) return;
+    receive = null;
+    if (_pipe == null || (_out.isEmpty && !_pipe.writing)) return close();
+    _closing = true;
+    _flushDeadline = Timer(const Duration(seconds: 1), close);
   }
 
   void _receive(Uint8List data) {
@@ -241,8 +275,15 @@ class RoomWire {
         if (++_count > 20) return close();
         final packet = jsonDecode(utf8.decode(_line));
         _line.clear();
-        if (packet is! RoomPacket || receive == null) return close();
-        receive!(packet);
+        if (packet is! RoomPacket) return close();
+        final handler = receive;
+        if (handler == null) {
+          // Not attached yet: hold the frame for the handler's first flush.
+          if (_early.length >= _earlyCap) return close();
+          _early.add(packet);
+          continue;
+        }
+        handler(packet);
       }
     } catch (_) {
       close();
@@ -264,10 +305,12 @@ class RoomWire {
     if (_closed) return;
     _closed = true;
     _deadline?.cancel();
+    _flushDeadline?.cancel();
     _out.clear();
     unawaited(_socket?.close());
     _pipe?.close();
     _line.clear();
+    _early.clear();
     receive = null;
     disconnected?.call();
     disconnected = null;
