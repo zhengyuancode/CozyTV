@@ -188,4 +188,27 @@ void main() {
     expect(cozyNetworkReadFailure('ffurl_read returned -60'), isTrue);
     expect(cozyNetworkReadFailure('HTTP 403'), isFalse);
   });
+  test('proxy or VPN rejection is told apart from other failures', () {
+    expect(
+      cozyProxyBlocked('Bad state: 播放地址暂不可用（play.dyttzyv.com，HTTP 403）'),
+      isTrue,
+    );
+    expect(
+      cozyProxyBlocked(
+        'HandshakeException: Connection terminated during handshake',
+      ),
+      isTrue,
+    );
+    expect(cozyProxyBlocked('HTTP error 403 while opening'), isTrue);
+    expect(cozyProxyBlocked('ffurl_read returned 0xffffffc4'), isFalse);
+    expect(cozyProxyBlocked('HTTP 412 Precondition Failed'), isFalse);
+    expect(cozyProxyBlocked('接口代码 1403'), isFalse);
+  });
+  test('bare Bad state renders a readable reason', () {
+    expect(cozyPlaybackReason('Bad state:'), '片源没有返回可用的播放地址');
+    expect(
+      cozyPlaybackReason('Bad state: 播放地址暂不可用（x，HTTP 403）'),
+      'Bad state: 播放地址暂不可用（x，HTTP 403）',
+    );
+  });
 }

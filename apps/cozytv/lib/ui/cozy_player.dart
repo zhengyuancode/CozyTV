@@ -18,6 +18,23 @@ bool quarkMediaExpired(String error) => RegExp(
   caseSensitive: false,
 ).hasMatch(error);
 
+/// A source that answers HTTP 403, or drops the TLS handshake, is filtering the
+/// caller's address. Behind a system proxy or VPN the request leaves from the
+/// tunnel, so the very source that plays on a direct connection refuses it.
+bool cozyProxyBlocked(String message) => RegExp(
+  r'\bHTTP(?: error)?\s*403\b|\b403 Forbidden\b|HandshakeException|Connection terminated during handshake',
+  caseSensitive: false,
+).hasMatch(message);
+
+/// `StateError('')` renders as a bare `Bad state:`, which tells the user
+/// nothing. Name the missing piece instead.
+String cozyPlaybackReason(String detail) {
+  final trimmed = detail.trim();
+  return trimmed == 'Bad state:' || trimmed == 'Bad state'
+      ? '片源没有返回可用的播放地址'
+      : detail;
+}
+
 // Some VOD discontinuities report the ad's clock near zero. Hold the last
 // programme timestamp until it returns, or a bounded grace period expires.
 class ProgrammeClock {

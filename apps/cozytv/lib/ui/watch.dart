@@ -209,6 +209,7 @@ class _CozyWatchState extends State<CozyWatch> with WidgetsBindingObserver {
   }
 
   String? _error;
+  bool _proxyBlocked = false;
   String? _episode;
   bool _loading = true;
   bool _opening = false;
@@ -818,11 +819,15 @@ class _CozyWatchState extends State<CozyWatch> with WidgetsBindingObserver {
         _record();
         _danmaku.showMessage('播放中断，请切换剧集或退出全屏重试');
         _retryAt = _player.retryPosition;
-        setState(
-          () => _error = cozyNetworkReadFailure(error)
+        final blocked = cozyProxyBlocked(error);
+        setState(() {
+          _proxyBlocked = blocked;
+          _error = cozyNetworkReadFailure(error)
               ? '网络读取中断，请重试或切换线路'
-              : '播放失败：$error',
-        );
+              : blocked
+              ? '播放中断：片源拒绝了当前网络，可能限制代理或 VPN，请关闭 VPN 后重试（${cozyPlaybackReason(error)}）'
+              : '播放失败：${cozyPlaybackReason(error)}';
+        });
         unawaited(_player.stop());
       },
     );
@@ -916,6 +921,7 @@ class _CozyWatchState extends State<CozyWatch> with WidgetsBindingObserver {
     setState(() {
       _loading = true;
       _error = null;
+      _proxyBlocked = false;
     });
     try {
       final start = widget.roomStart;
@@ -983,7 +989,12 @@ class _CozyWatchState extends State<CozyWatch> with WidgetsBindingObserver {
       if (mounted) {
         widget.onUnavailable?.call(e);
         final message = e is FormatException ? e.message : e.toString();
-        setState(() => _error = '加载详情失败：$message');
+        setState(() {
+          _proxyBlocked = cozyProxyBlocked(message);
+          _error = _proxyBlocked
+              ? '加载详情失败：片源拒绝了当前网络，可能限制代理或 VPN，请关闭 VPN 后重试（$message）'
+              : '加载详情失败：${cozyPlaybackReason(message)}';
+        });
       }
     } finally {
       if (mounted) setState(() => _loading = false);
@@ -1103,6 +1114,7 @@ class _CozyWatchState extends State<CozyWatch> with WidgetsBindingObserver {
     setState(() {
       _opening = true;
       _error = null;
+      _proxyBlocked = false;
       _ended = false;
       _currentEpisode = episode;
       _episode = episode.url.toString();
@@ -1326,14 +1338,17 @@ class _CozyWatchState extends State<CozyWatch> with WidgetsBindingObserver {
             e is! TimeoutException &&
             !cozyNetworkReadFailure(e.toString());
         widget.onUnavailable?.call(e);
-        setState(
-          () => _error =
-              e is TimeoutException || cozyNetworkReadFailure(e.toString())
+        final detail = e is FormatException ? e.message : e.toString();
+        final blocked = cozyProxyBlocked(detail);
+        setState(() {
+          _proxyBlocked = blocked;
+          _error =
+              e is TimeoutException || cozyNetworkReadFailure(detail)
               ? (_sourceLocked ? '网络读取超时，请重试或请房主换线' : '网络读取超时，请重试或切换线路')
-              : e is FormatException
-              ? '无法播放：${e.message}'
-              : '无法播放：$e',
-        );
+              : blocked
+              ? '无法播放：片源拒绝了当前网络，可能限制代理或 VPN，请关闭 VPN 后重试（${cozyPlaybackReason(detail)}）'
+              : '无法播放：${cozyPlaybackReason(detail)}';
+        });
         await _player.stop();
         await _prepared?.close();
         _prepared = null;
@@ -1597,6 +1612,8 @@ class _CozyWatchState extends State<CozyWatch> with WidgetsBindingObserver {
                                       ? _status
                                       : _sourceLocked
                                       ? '当前资源无法播放，请重试或请房主换线'
+                                      : _proxyBlocked
+                                      ? '该片源限制了代理或 VPN，关闭 VPN 后重试'
                                       : '当前资源无法播放，请重试或换源搜索',
                                 ),
                               ],
