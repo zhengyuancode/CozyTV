@@ -154,6 +154,9 @@ add_executable(CozyTVUninstaller WIN32
 )
 set_target_properties(CozyTVUninstaller PROPERTIES OUTPUT_NAME "uninstall")
 apply_standard_settings(CozyTVUninstaller)
+# Sources are UTF-8 without BOM; without /utf-8 MSVC decodes them with the
+# system code page, mangling Chinese strings and tripping C4819 under /WX.
+target_compile_options(CozyTVUninstaller PRIVATE /utf-8)
 target_link_libraries(CozyTVUninstaller PRIVATE
   user32
   shell32
@@ -172,6 +175,8 @@ add_executable(CozyTVUpdater WIN32
 )
 set_target_properties(CozyTVUpdater PROPERTIES OUTPUT_NAME "updater")
 apply_standard_settings(CozyTVUpdater)
+# See CozyTVUninstaller: keep UTF-8 sources decoded as UTF-8 on any locale.
+target_compile_options(CozyTVUpdater PRIVATE /utf-8)
 target_link_libraries(CozyTVUpdater PRIVATE
   user32
   shell32
