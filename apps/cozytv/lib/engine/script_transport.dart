@@ -6,12 +6,14 @@ import 'dart:typed_data';
 import 'package:cookie_jar/cookie_jar.dart';
 
 import 'text_encoding.dart';
+import 'network_path.dart';
 
 /// HTTP capability exposed to rules. No filesystem, processes or platform APIs.
 /// Each source gets its own cookie jar; redirects never forward credentials to
 /// a different origin. Response size and whole-request time are bounded.
 class CozyScriptTransport {
-  final _client = HttpClient()..connectionTimeout = const Duration(seconds: 15);
+  HttpClient? _client;
+  int _generation = -1;
   final _cookies = <String, CookieJar>{};
   bool _closed = false;
 
@@ -35,6 +37,16 @@ class CozyScriptTransport {
       return left;
     }
 
+    final path = NetworkPath.shared;
+    await path.refresh();
+    if (_closed) throw StateError('脚本网络环境已关闭');
+    if (_generation != path.generation) {
+      _client?.close(force: false);
+      _client = HttpClient()
+        ..connectionTimeout = const Duration(seconds: 15)
+        ..findProxy = path.settings.route;
+      _generation = path.generation;
+    }
     var uri = Uri.parse(address);
     var method = '${options['method'] ?? 'GET'}'.toUpperCase();
     if (!{
@@ -80,7 +92,7 @@ class CozyScriptTransport {
             uri.userInfo.isNotEmpty) {
           throw const FormatException('脚本仅允许 HTTP/HTTPS 请求');
         }
-        active = await _client.openUrl(method, uri).timeout(remaining());
+        active = await _client!.openUrl(method, uri).timeout(remaining());
         active.followRedirects = false;
         headers.forEach((name, value) => active!.headers.set(name, value));
         if (!headers.containsKey('cookie')) {
@@ -173,7 +185,7 @@ class CozyScriptTransport {
 
   void close() {
     _closed = true;
-    _client.close(force: true);
+    _client?.close(force: true);
     _cookies.clear();
   }
 }

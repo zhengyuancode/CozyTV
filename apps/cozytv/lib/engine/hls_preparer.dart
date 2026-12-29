@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:http/http.dart' as http;
 
 import 'media_probe.dart';
+import 'network_path.dart';
 import 'models.dart';
 
 class CozyPreparedPlayback {
@@ -31,7 +32,7 @@ class CozyPreparedPlayback {
 /// manifest only; media segments stream directly from the original publisher.
 class CozyHlsPreparer {
   CozyHlsPreparer({http.Client? client, this.filterAds = true})
-    : _client = client ?? http.Client(),
+    : _client = client ?? PathClient(useProxy: false, label: '播放探测'),
       _ownsClient = client == null;
   final http.Client _client;
   final bool _ownsClient;
@@ -111,6 +112,29 @@ class CozyHlsPreparer {
     try {
       final qualities = await _probe.check(
         media,
+        checkMirrors:
+            allowsAddress != null ||
+                media.kind != CozyPlaybackKind.stream ||
+                media.headers.isNotEmpty ||
+                media.url.scheme != 'https'
+            ? null
+            : (urls) async {
+                if (_closed || resolved.headers.isNotEmpty) return false;
+                final winner = await _raceMirrors(urls, remaining(), onBytes);
+                if (winner == null) return false;
+                resolved = CozyPlayback(
+                  winner.url,
+                  danmaku: media.danmaku,
+                  inlineDanmaku: media.inlineDanmaku,
+                  sourceDuration: media.sourceDuration,
+                  previewDuration: media.previewDuration,
+                  renditions: media.renditions,
+                  originalIssue: media.originalIssue,
+                  originalIssueCode: media.originalIssueCode,
+                );
+                filtered = winner.filtered;
+                return true;
+              },
         inspectManifest: !filterAds
             ? null
             : (uri, text) {
@@ -193,6 +217,74 @@ class CozyHlsPreparer {
       } catch (_) {
         throw failure;
       }
+    }
+  }
+
+  // Only compare equivalent renditions explicitly listed by the publisher.
+  // Start a second sample only when the first has stalled or failed.
+  Future<({Uri url, String? filtered})?> _raceMirrors(
+    List<Uri> urls,
+    Duration timeout,
+    void Function(int)? onBytes,
+  ) async {
+    final done = Completer<({Uri url, String? filtered})?>();
+    final abort = Completer<void>();
+    final clock = Stopwatch()..start();
+    var started = 0;
+    var failed = 0;
+    Future<void> probe() async {
+      if (done.isCompleted || started >= urls.length || _closed) return;
+      final index = started++;
+      final url = urls[index];
+      String? filtered;
+      try {
+        await _probe.check(
+          CozyPlayback(url),
+          timeout: timeout - clock.elapsed,
+          abort: abort.future,
+          verifySegment: true,
+          allowsAddress: (uri) =>
+              !done.isCompleted &&
+              uri.scheme == 'https' &&
+              uri.userInfo.isEmpty,
+          onBytes: (n) {
+            if (!done.isCompleted) onBytes?.call(n);
+          },
+          inspectManifest: (uri, text) {
+            if (!text.contains('#EXTINF:') ||
+                text.contains('#EXT-X-STREAM-INF:')) {
+              throw const FormatException('需要独立的媒体清单');
+            }
+            final cleaned = filterAds ? withoutCueAds(text) : null;
+            if (cleaned == null) return text;
+            filtered = rewriteCozyHls(cleaned, uri, '');
+            return cleaned;
+          },
+        );
+        if (!done.isCompleted) {
+          NetworkStats.add(
+            '同画质线路 ${index + 1} 首分片验证 ${clock.elapsedMilliseconds} ms',
+          );
+          done.complete((url: url, filtered: filtered));
+        }
+      } catch (_) {
+        if (done.isCompleted) return;
+        if (++failed == urls.length || _closed) {
+          done.complete(null);
+        } else {
+          unawaited(probe());
+        }
+      }
+    }
+
+    final delayed = Timer(const Duration(milliseconds: 300), probe);
+    unawaited(probe());
+    try {
+      return await done.future.timeout(timeout);
+    } finally {
+      delayed.cancel();
+      if (!done.isCompleted) done.complete(null);
+      abort.complete();
     }
   }
 

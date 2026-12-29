@@ -1,6 +1,11 @@
 #include "flutter_window.h"
 
 #include <optional>
+#include <winhttp.h>
+#include <flutter/method_channel.h>
+#include <flutter/standard_method_codec.h>
+
+#include "utils.h"
 
 #include "flutter/generated_plugin_registrant.h"
 
@@ -25,6 +30,28 @@ bool FlutterWindow::OnCreate() {
     return false;
   }
   RegisterPlugins(flutter_controller_->engine());
+  flutter::MethodChannel<flutter::EncodableValue> network(
+      flutter_controller_->engine()->messenger(), "cozytv/network",
+      &flutter::StandardMethodCodec::GetInstance());
+  network.SetMethodCallHandler([](const auto& call, auto result) {
+    if (call.method_name() != "proxySettings") {
+      result->NotImplemented();
+      return;
+    }
+    WINHTTP_CURRENT_USER_IE_PROXY_CONFIG config{};
+    if (!WinHttpGetIEProxyConfigForCurrentUser(&config)) {
+      result->Error("proxy", "Cannot read user proxy settings");
+      return;
+    }
+    using Value = flutter::EncodableValue;
+    flutter::EncodableMap settings;
+    settings[Value("server")] = Value(Utf8FromUtf16(config.lpszProxy));
+    settings[Value("bypass")] = Value(Utf8FromUtf16(config.lpszProxyBypass));
+    GlobalFree(config.lpszProxy);
+    GlobalFree(config.lpszProxyBypass);
+    GlobalFree(config.lpszAutoConfigUrl);
+    result->Success(Value(settings));
+  });
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {

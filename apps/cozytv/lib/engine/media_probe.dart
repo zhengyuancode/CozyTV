@@ -35,6 +35,9 @@ class CozyMediaProbe {
     void Function(int)? onBytes,
     bool requireFileRange = false,
     int? expectedSize,
+    Future<bool> Function(List<Uri>)? checkMirrors,
+    Future<void>? abort,
+    bool verifySegment = false,
     void Function(List<CozyHlsQuality>)? onQualities,
   }) async {
     final deadline = DateTime.now().add(timeout);
@@ -61,10 +64,12 @@ class CozyMediaProbe {
             allowsAddress?.call(uri) == false) {
           throw const FormatException('播放资源地址无效');
         }
-        final request = http.Request('GET', uri)..followRedirects = false;
+        final request = http.AbortableRequest('GET', uri, abortTrigger: abort)
+          ..followRedirects = false;
         request.headers.addAll(headers);
         final inspect =
-            onResolved != null && !requireFileRange && allowsAddress == null;
+            verifySegment ||
+            (onResolved != null && !requireFileRange && allowsAddress == null);
         final fullPlaylist =
             inspect &&
             inspectManifest != null &&
@@ -211,6 +216,37 @@ class CozyMediaProbe {
           }
         }
         final next = uri.resolve(preferred?.address ?? entries.first);
+        if (depth == 0 &&
+            preferred != null &&
+            checkMirrors != null &&
+            !RegExp(
+              r'#EXT-X-(MEDIA:|SESSION-|DEFINE:|CONTENT-STEERING:|I-FRAME)',
+            ).hasMatch(text)) {
+          final candidates = <Uri>[];
+          for (final variant in variants) {
+            if (variant.attributes != preferred.attributes) continue;
+            final candidate = Uri.tryParse(variant.address);
+            if (candidate == null) continue;
+            final target = uri.resolveUri(candidate);
+            if (target.scheme != 'https' ||
+                target.userInfo.isNotEmpty ||
+                target.hasPort ||
+                !target.host.contains('.') ||
+                target.host.endsWith('.local') ||
+                target.host.endsWith('.localhost') ||
+                !RegExp(r'\.[a-z]{2,63}$').hasMatch(target.host) ||
+                candidates.any((item) => item.host == target.host)) {
+              continue;
+            }
+            candidates.add(target);
+            if (candidates.length == 2) break;
+          }
+          if (candidates.length == 2 &&
+              candidates.first == next &&
+              await checkMirrors(candidates)) {
+            return qualities;
+          }
+        }
         if (next.origin != uri.origin) {
           headers.removeWhere(
             (name, _) => {
@@ -247,6 +283,10 @@ class CozyMediaProbe {
           bytes[1] == 0x45 &&
           bytes[2] == 0xdf &&
           bytes[3] == 0xa3;
+      if (verifySegment &&
+          (!playlist || !{'ftyp', 'styp', 'moof'}.contains(box))) {
+        throw const FormatException('备用线路未返回可验证的视频分片');
+      }
       if (playlist ||
           ebml ||
           {'ftyp', 'styp', 'moof'}.contains(box) ||
@@ -282,7 +322,12 @@ bool hasCozyTransportPackets(List<int> bytes) {
 
 typedef CozyHlsQuality = ({int height, int bitrate});
 
-typedef _Variant = ({int height, int bitrate, String address});
+typedef _Variant = ({
+  int height,
+  int bitrate,
+  String address,
+  String attributes,
+});
 
 List<_Variant> _videoVariants(String manifest) {
   final variants = <_Variant>[];
@@ -310,17 +355,28 @@ List<_Variant> _videoVariants(String manifest) {
       caseSensitive: false,
     ).hasMatch(attributes);
     final hasCodecs = RegExp(r'(?:^|,)\s*CODECS\s*=').hasMatch(attributes);
+    final identity = attributes;
     attributes = null;
     if (rate == null || rate <= 0 || rate > 2147483647) {
       continue;
     }
     if ((height ?? 0) <= 0 && !videoCodec) {
       if (!hasCodecs && rate >= 400000) {
-        unspecified.add((height: 0, bitrate: rate, address: tag));
+        unspecified.add((
+          height: 0,
+          bitrate: rate,
+          address: tag,
+          attributes: identity,
+        ));
       }
       continue;
     }
-    variants.add((height: height ?? 0, bitrate: rate, address: tag));
+    variants.add((
+      height: height ?? 0,
+      bitrate: rate,
+      address: tag,
+      attributes: identity,
+    ));
   }
   // Some masters expose BANDWIDTH only. Never infer a resolution from it.
   if (variants.isEmpty &&

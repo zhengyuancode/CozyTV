@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:cozytv/ui/cozy_player.dart';
@@ -6,6 +7,56 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:media_kit/media_kit.dart';
 
 void main() {
+  testWidgets('late speed samples cannot overwrite a paused cache', (
+    tester,
+  ) async {
+    final speed = Completer<double>();
+    final options = <String, String>{};
+    final cache = PlaybackCache(
+      mobile: false,
+      write: (key, value) async {
+        options[key] = value;
+      },
+      diskBytes: () => 0,
+      sampleSpeed: () => speed.future,
+    );
+    addTearDown(cache.dispose);
+    await cache.prepare();
+    cache.update(paused: true);
+    speed.complete(4e6);
+    await tester.pump();
+    expect(options['cache-secs'], '300');
+  });
+
+  for (final original in [true, false]) {
+    testWidgets('idle download keeps the forward window (original=$original)', (
+      tester,
+    ) async {
+      final options = <String, String>{};
+      var speed = 4e6;
+      final cache = PlaybackCache(
+        mobile: false,
+        write: (key, value) async {
+          options[key] = value;
+        },
+        diskBytes: () => 0,
+        sampleSpeed: () async => speed,
+      );
+      addTearDown(cache.dispose);
+      await cache.prepare(original: original);
+      await tester.pump();
+      expect(options['network-timeout'], original ? '40' : '12');
+      expect(options['cache-pause-wait'], original ? '3' : '2');
+      expect(options['cache-secs'], '600');
+      speed = 0;
+      await tester.pump(const Duration(seconds: 4));
+      expect(options['cache-secs'], '600');
+      speed = 5e5;
+      await tester.pump(const Duration(seconds: 4));
+      expect(options['cache-secs'], '180');
+    });
+  }
+
   for (final mobile in [true, false]) {
     testWidgets(
       'pause extends readahead, cumulative disk budget (mobile=$mobile)',

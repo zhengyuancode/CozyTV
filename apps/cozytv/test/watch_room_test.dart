@@ -61,6 +61,11 @@ class _Backend extends PlatformPlayer {
     positionController.add(at);
   }
 
+  @override
+  Future<void> open(Playable playable, {bool play = true}) async {
+    state = state.copyWith(position: Duration.zero, playing: play);
+  }
+
   int seeks = 0;
   Completer<void>? seekGate;
   // When set, a seek does not move the reported clock (an inserted ad break
@@ -693,6 +698,42 @@ void main() {
       expect(other.state.playing, isTrue);
     },
   );
+
+  test('episode change cancels the previous room ad skip', () async {
+    final host = session(), guest = session();
+    final main = _Backend()..stick = true;
+    final player = CozyPlayer(platformPlayer: main, onFailure: fail);
+    addTearDown(player.dispose);
+    int? episode = 1;
+    final owner = RoomPlayback(
+      player,
+      () => episode == null
+          ? null
+          : (
+              id: episode,
+              title: '故事',
+              match: CozyEpisodeMatch(number: episode),
+            ),
+      session: host,
+    );
+    addTearDown(owner.dispose);
+    await connect(host, guest, owner: owner);
+    await until(() => guest.remote != null);
+    main.position(const Duration(minutes: 39));
+    main.position(Duration.zero);
+    await until(() => guest.adSkipping);
+    episode = null;
+    owner.prepareOpen(play: true);
+    expect(host.showAdNotice, isFalse);
+    await player.open(const Playlist([]), play: false);
+    episode = 2;
+    main.position(Duration.zero);
+    await until(() => guest.remote?.episode == 2);
+    expect(guest.remote!.position, 0);
+    expect(guest.remote!.skip, isFalse);
+    expect(guest.showAdNotice, isFalse);
+    host.end();
+  });
 
   test('history resume waits for the actual clock even with cache beyond target', () async {
     final host = session(), guest = session();

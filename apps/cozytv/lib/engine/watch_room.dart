@@ -456,6 +456,13 @@ class WatchRoom extends ChangeNotifier {
     _clearAdNotice();
   }
 
+  // The minimum display time applies only within the same episode.
+  void clearAdNoticeForOpen() {
+    if (!showAdNotice) return;
+    _clearAdNotice();
+    notifyListeners();
+  }
+
   /// Host UI state. Guests update directly on receipt, even during a seek.
   void markAdSkipping(bool value, {bool aligning = false}) {
     if (adSkipping == value && _adAligning == aligning) return;

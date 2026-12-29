@@ -6,6 +6,8 @@ import 'package:media_kit/ffi/ffi.dart';
 import 'package:media_kit/generated/libmpv/bindings.dart' as mpv;
 import 'package:media_kit/media_kit.dart';
 
+import '../engine/network_path.dart';
+
 /// mpv only exposes this counter in a map, not as a string property.
 /// Read synchronously while the player is alive. No handle crosses an await.
 ({int? bytes, bool idle})? _cacheState(NativePlayer player) {
@@ -113,7 +115,19 @@ class PlaybackCache {
           'cache-speed',
           waitForInitialization: false,
         );
-        return double.tryParse(value);
+        final speed = double.tryParse(value);
+        if (speed != null &&
+            speed.isFinite &&
+            speed >= 0 &&
+            player.state.playing) {
+          final ahead = (player.state.buffer - player.state.position).inSeconds;
+          if (player.state.buffering || ahead < 10) {
+            NetworkStats.add(
+              '播放读取 ${(speed / 1024).round()} KiB/s · 剩余 $ahead 秒',
+            );
+          }
+        }
+        return speed;
       } catch (_) {
         return null;
       }
@@ -148,7 +162,11 @@ class PlaybackCache {
     (bytes: 256, secs: 360),
   ];
 
-  Future<void> prepare() async {
+  Future<void> prepare({bool original = false}) async {
+    // Allow short network stalls without reopening the whole stream. The
+    // local range reader needs a longer window for its own segment retries.
+    await write('network-timeout', original ? '40' : '12');
+    await write('cache-pause-wait', original ? '3' : '2');
     await write('cache-on-disk', 'no');
     await write('cache-dir', Directory.systemTemp.path);
     await write('cache-unlink-files', 'immediate');
@@ -167,17 +185,26 @@ class PlaybackCache {
     return tiers[0];
   }
 
+  int _samplingGeneration = 0;
+
   Future<void> _adapt() async {
+    final generation = _samplingGeneration;
     if (_paused) {
       _stopSpeed();
       return;
     }
     final sampler = sampleSpeed;
     if (sampler == null) return;
-    final tier = _tierFor(await sampler());
+    final speed = await sampler();
+    if (generation != _samplingGeneration) return;
+    // A full forward cache stops downloading. Zero is not a measurement
+    // of link capacity and should not shrink a previously filled window.
+    if (_tier != null && (speed == null || speed <= 0)) return;
+    final tier = _tierFor(speed);
     if (tier == _tier) return;
     _tier = tier;
     await write('demuxer-max-bytes', '${tier.bytes << 20}');
+    if (generation != _samplingGeneration) return;
     await write('cache-secs', '${tier.secs}');
   }
 
@@ -189,6 +216,7 @@ class PlaybackCache {
   }
 
   void _stopSpeed() {
+    _samplingGeneration++;
     _speed?.cancel();
     _speed = null;
   }

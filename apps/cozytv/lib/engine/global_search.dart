@@ -4,6 +4,7 @@ import 'dart:collection';
 import 'cloud_media.dart';
 import 'cozy_engine.dart';
 import 'models.dart';
+import 'network_path.dart';
 import 'source_discovery.dart';
 import 'title_match.dart';
 
@@ -61,6 +62,34 @@ class CozyGlobalSearch {
   final Future<CozyPage> Function(CozySource, String, int)? browse;
   final Duration timeout;
   final Duration scriptTimeout;
+  final _history = <String, ({int ms, DateTime at})>{};
+  int _network = -1;
+
+  // Rank only the dispatch queue. Keep the user's source order and the
+  // title matching rules intact, and give untried sources a fair start.
+  List<CozySearchSource> _ordered(List<CozySearchSource> states) {
+    if (_network != NetworkPath.shared.generation) {
+      _history.clear();
+      _network = NetworkPath.shared.generation;
+    }
+    final cutoff = DateTime.now().subtract(const Duration(minutes: 5));
+    _history.removeWhere((_, sample) => sample.at.isBefore(cutoff));
+    if (_history.isEmpty) return states;
+    final ranked =
+        [
+          for (final (index, state) in states.indexed)
+            (
+              state: state,
+              index: index,
+              ms: _history[cozySourceIdentity(state.source)]?.ms ?? 1000,
+            ),
+        ]..sort(
+          (a, b) =>
+              a.ms == b.ms ? a.index.compareTo(b.index) : a.ms.compareTo(b.ms),
+        );
+    return ranked.map((item) => item.state).toList();
+  }
+
   final _waiting = Queue<Completer<void>>();
   int _available;
   Future<void> _scripts = Future.value();
@@ -119,6 +148,9 @@ class CozyGlobalSearch {
       } else {
         state.error = null;
       }
+      final generation = NetworkPath.shared.generation;
+      final watch = Stopwatch()..start();
+      final sample = fragment == null && state.page == 0;
       state.loading = true;
       run._notify();
       try {
@@ -170,6 +202,20 @@ class CozyGlobalSearch {
       } catch (error) {
         if (!run.cancelled && fragment == null) state.error = '$error';
       } finally {
+        if (sample &&
+            !run.cancelled &&
+            generation == NetworkPath.shared.generation) {
+          final key = cozySourceIdentity(state.source);
+          final ms = watch.elapsedMilliseconds;
+          final prior = _history[key]?.ms;
+          final score = state.error != null
+              ? 60000
+              : prior == null || prior >= 60000
+              ? ms
+              : (prior + 2 * ms) ~/ 3;
+          _history[key] = (ms: score, at: DateTime.now());
+          NetworkStats.add('搜索首屏 ${state.error == null ? "成功" : "失败"} $ms ms');
+        }
         state.loading = false;
         if (!run.cancelled) {
           run.completed++;
@@ -273,7 +319,7 @@ class CozySearchRun {
     _notify();
     try {
       await Future.wait(
-        batch.map((state) async {
+        _owner._ordered(batch).map((state) async {
           final first = state.page == 0;
           await _owner._schedule(this, state);
           // Queue at most one extra page behind all other initial requests.

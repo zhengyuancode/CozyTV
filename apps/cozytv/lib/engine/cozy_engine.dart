@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:http/http.dart' as http;
 import 'package:xml/xml.dart';
 
+import 'network_path.dart';
 import 'models.dart';
 import 'web_rules.dart';
 import 'text_encoding.dart';
@@ -98,7 +99,7 @@ abstract interface class CozyEngine {
 /// CozyTV adapter for HTTP JSON and XML collection APIs.
 class CozyHttpEngine implements CozyEngine {
   CozyHttpEngine({http.Client? client, CozyDrpyRuntime? drpy})
-    : _client = client ?? http.Client(),
+    : _client = client ?? PathClient(),
       _drpy = drpy ?? CozyDrpyRuntime();
   final CozyDrpyRuntime _drpy;
   final http.Client _client;

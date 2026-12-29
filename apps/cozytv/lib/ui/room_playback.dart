@@ -200,7 +200,13 @@ class RoomPlayback implements RoomSyncHost {
   void prepareOpen({required bool play, Duration? start}) {
     if (!hosting) return;
     // Duration can arrive before mpv reports the history resume position.
-    _openPosition = start?.inMilliseconds;
+    _openPosition = (start ?? Duration.zero).inMilliseconds;
+    _adSkipping = false;
+    _adAnchor = _beforeBreak = null;
+    _canRetryAdLanding = false;
+    _adSince
+      ..stop()
+      ..reset();
     _resume = play || (_holding && _resume);
     _holding = true;
     _switching = true;
@@ -211,6 +217,7 @@ class RoomPlayback implements RoomSyncHost {
     });
     _hostRevision = null;
     _check?.cancel();
+    room.clearAdNoticeForOpen();
     _hostTick();
   }
 
@@ -252,7 +259,9 @@ class RoomPlayback implements RoomSyncHost {
   // break. The host works it out locally, then the next round pulls the guest
   // over from a clean programme position like joining the video again.
   bool _adSkipSeek(Duration target) {
-    if (_disposed || following) return false;
+    if (_disposed || following || (_switching && media() == null)) {
+      return false;
+    }
     if (!room.isBroadcaster(this) || !room.connected) return true;
     if (!_adSkipping) {
       _resume = _resume || player.state.playing;

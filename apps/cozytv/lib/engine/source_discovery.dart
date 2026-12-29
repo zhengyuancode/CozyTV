@@ -6,6 +6,7 @@ import 'package:http/io_client.dart';
 
 import 'package:http/http.dart' as http;
 
+import 'network_path.dart';
 import 'cozy_engine.dart';
 import 'cloud_catalog.dart';
 import 'content_safety.dart';
@@ -139,7 +140,7 @@ class CozySourceDiscovery {
     return CozySourceDiscovery._(
       client ??
           (systemProxy == null
-              ? http.Client()
+              ? PathClient(label: '发现')
               : IOClient(
                   HttpClient()
                     ..findProxy = (uri) {

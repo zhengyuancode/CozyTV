@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -7,8 +8,8 @@ import '../engine/cozy_engine.dart';
 import '../engine/cloud_catalog.dart';
 import '../engine/content_safety.dart';
 import '../engine/models.dart';
+import '../engine/network_path.dart';
 import 'source_check_dialog.dart';
-import 'system_proxy.dart';
 import 'source_discovery_dialog.dart';
 import '../engine/source_discovery.dart';
 import '../engine/source_checker.dart';
@@ -500,16 +501,11 @@ class _CozySourceManagerState extends State<CozySourceManager> {
       final prefs = await SharedPreferences.getInstance();
       if (!mounted) return;
       final repositories = _repositories.map(cozyRepositoryUri).toList();
-      final proxy = widget.discoveryFactory == null
-          ? await cozyCatalogProxy().timeout(
-              const Duration(seconds: 2),
-              onTimeout: () => null,
-            )
-          : null;
+      await NetworkPath.shared.refresh(force: true);
       if (!mounted) return;
       final discovery =
           widget.discoveryFactory?.call() ??
-          CozySourceDiscovery(catalog: widget.cloudCatalog, systemProxy: proxy);
+          CozySourceDiscovery(catalog: widget.cloudCatalog);
       final report = await showDialog<CozyDiscoveryReport>(
         context: context,
         barrierDismissible: false,
@@ -736,6 +732,39 @@ class _CozySourceManagerState extends State<CozySourceManager> {
         appBar: AppBar(
           title: const Text('源管理'),
           actions: [
+            IconButton(
+              tooltip: '网络诊断',
+              icon: const Icon(Icons.network_check),
+              onPressed: () {
+                final report = NetworkStats.report();
+                showDialog<void>(
+                  context: context,
+                  builder: (context) => AlertDialog(
+                    title: const Text('网络诊断'),
+                    content: SizedBox(
+                      width: 520,
+                      child: SingleChildScrollView(
+                        reverse: true,
+                        child: SelectableText(report),
+                      ),
+                    ),
+                    actions: [
+                      TextButton(
+                        onPressed: () => Navigator.pop(context),
+                        child: const Text('关闭'),
+                      ),
+                      FilledButton(
+                        onPressed: () async {
+                          await Clipboard.setData(ClipboardData(text: report));
+                          if (context.mounted) Navigator.pop(context);
+                        },
+                        child: const Text('复制记录'),
+                      ),
+                    ],
+                  ),
+                );
+              },
+            ),
             if (widget.openCloudShares != null)
               TextButton.icon(
                 onPressed: _busy ? null : widget.openCloudShares,

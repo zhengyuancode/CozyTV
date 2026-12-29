@@ -15,19 +15,31 @@ class MainFlutterWindow: NSWindow {
     let network = FlutterMethodChannel(
       name: "cozytv/network", binaryMessenger: flutterViewController.engine.binaryMessenger)
     network.setMethodCallHandler { call, result in
-      guard call.method == "httpsProxy" else {
+      guard call.method == "proxySettings" else {
         result(FlutterMethodNotImplemented)
         return
       }
-      guard let settings = SCDynamicStoreCopyProxies(nil) as? [String: Any],
-            (settings[kSCPropNetProxiesHTTPSEnable as String] as? NSNumber)?.boolValue == true,
-            let host = settings[kSCPropNetProxiesHTTPSProxy as String] as? String,
-            let port = settings[kSCPropNetProxiesHTTPSPort as String] as? Int,
-            !host.isEmpty, (1...65535).contains(port) else {
+      guard let settings = SCDynamicStoreCopyProxies(nil) as? [String: Any] else {
         result(nil)
         return
       }
-      result("PROXY \(host):\(port)")
+      func proxy(_ scheme: String, _ enabled: CFString, _ server: CFString, _ number: CFString) -> String? {
+        guard (settings[enabled as String] as? NSNumber)?.boolValue == true,
+              let host = settings[server as String] as? String,
+              let port = settings[number as String] as? Int,
+              !host.isEmpty, (1...65535).contains(port) else { return nil }
+        let address = host.contains(":") && !host.hasPrefix("[") ? "[\(host)]" : host
+        return "\(scheme)=\(address):\(port)"
+      }
+      let servers = [
+        proxy("https", kSCPropNetProxiesHTTPSEnable, kSCPropNetProxiesHTTPSProxy, kSCPropNetProxiesHTTPSPort),
+        proxy("http", kSCPropNetProxiesHTTPEnable, kSCPropNetProxiesHTTPProxy, kSCPropNetProxiesHTTPPort)
+      ].compactMap { $0 }
+      var bypass = settings[kSCPropNetProxiesExceptionsList as String] as? [String] ?? []
+      if (settings[kSCPropNetProxiesExcludeSimpleHostnames as String] as? NSNumber)?.boolValue == true {
+        bypass.append("<local>")
+      }
+      result(["server": servers.joined(separator: ";"), "bypass": bypass.joined(separator: ";")])
     }
 
     let localData = FlutterMethodChannel(

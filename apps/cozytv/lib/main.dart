@@ -8,6 +8,8 @@ import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'engine/network_path.dart';
+import 'ui/system_proxy.dart';
 import 'engine/app_update.dart';
 import 'engine/drpy_runtime.dart';
 import 'engine/models.dart';
@@ -19,6 +21,7 @@ import 'ui/windows_update_dialog.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
+  NetworkPath.shared.readProxy = readSystemProxy;
   // Checks skip launch maintenance. Keep CLI checks noninteractive unless
   // explicitly launched with the visible account window.
   if (Platform.isMacOS && Platform.environment['COZYTV_CHECK_QUARK'] == '1') {

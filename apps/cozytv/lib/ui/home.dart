@@ -26,7 +26,7 @@ import 'watch_history_page.dart';
 import 'ali_share_page.dart';
 import 'quark_account.dart';
 import 'drive_account.dart';
-import 'system_proxy.dart';
+import '../engine/network_path.dart';
 import 'cloud_catalog_page.dart';
 import 'watch.dart';
 import 'room_panel.dart';
@@ -66,8 +66,7 @@ class _CozyHomeState extends State<CozyHome> with WidgetsBindingObserver {
   late final _drive =
       widget.drive ??
       CozyAliShareClient(sessionStore: const _AliDeviceSession());
-  late final _catalog =
-      widget.cloudCatalog ?? CozyCloudCatalog(systemProxy: cozyCatalogProxy);
+  late final _catalog = widget.cloudCatalog ?? CozyCloudCatalog();
   static const _catalogKey = 'cozytv.cloudCatalog';
   late final Future<SharedPreferences> _catalogReady;
   late final _cloudPosters = widget.cloudPosters ?? CozyDoubanPosters();
@@ -562,7 +561,11 @@ class _CozyHomeState extends State<CozyHome> with WidgetsBindingObserver {
       _showOtherResults = false;
       _preferCloudResults = false;
     });
-    run.start();
+    unawaited(
+      NetworkPath.shared.refresh(force: true).then((_) {
+        if (mounted && request == _request) return run.start();
+      }),
+    );
   }
 
   void _showRecommendations() {
@@ -1271,6 +1274,7 @@ class _CozyHomeState extends State<CozyHome> with WidgetsBindingObserver {
         state == AppLifecycleState.hidden) {
       watchRoom.setBackground(true);
     } else if (state == AppLifecycleState.resumed) {
+      unawaited(NetworkPath.shared.refresh(force: true));
       watchRoom.setBackground(false);
     } else if (state == AppLifecycleState.detached && watchRoom.active) {
       watchRoom.end('已退出应用，房间已关闭');

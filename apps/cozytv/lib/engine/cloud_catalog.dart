@@ -4,8 +4,8 @@ import 'dart:io';
 
 import 'package:html/parser.dart' as html;
 import 'package:http/http.dart' as http;
-import 'package:http/io_client.dart';
 
+import 'network_path.dart';
 import 'cloud_index.dart';
 import 'cozy_engine.dart';
 import 'models.dart';
@@ -97,6 +97,7 @@ class CozyCloudCatalog {
   // Historical hosts identify previously imported mirrors. Never fetch them
   // on that basis alone, only a verified address is a playback candidate.
   final _aliases = <String, List<String>>{};
+  int _network = -1;
   final _working = <String, Uri>{};
   Future<List<CozyCatalogUpdate>>? _updating;
   DateTime? _checkedAt;
@@ -344,6 +345,10 @@ class CozyCloudCatalog {
   Future<CozyPage> browse(CozySource source, String query, int page) async {
     final index = sources.indexOf(source);
     if (!owns(source)) throw ArgumentError.value(source, 'source');
+    if (_network != NetworkPath.shared.generation) {
+      _working.clear();
+      _network = NetworkPath.shared.generation;
+    }
     final origins = {
       ?_working[source.id],
       ?_verified[source.id],
@@ -352,13 +357,19 @@ class CozyCloudCatalog {
       else
         for (final host in _catalogs[index].sites) Uri.https(host),
     };
+    final generation = _network;
     for (final origin in origins.take(3)) {
       try {
         final result = await _search(origin, query, page, adapter: source.ext);
-        _working[source.id] = origin;
+        if (generation == NetworkPath.shared.generation) {
+          _working[source.id] = origin;
+        }
         return result;
       } catch (_) {
-        if (_working[source.id] == origin) _working.remove(source.id);
+        if (generation == NetworkPath.shared.generation &&
+            _working[source.id] == origin) {
+          _working.remove(source.id);
+        }
       }
     }
     throw StateError('目录暂不可用，请在源管理中重新发现并导入可用源');
@@ -663,25 +674,116 @@ CozyPage _parseSearch(String text, Uri origin, int page) {
 }
 
 http.Client _publicClient(String? systemProxy) {
-  final client = HttpClient()
-    ..connectionTimeout = const Duration(seconds: 6)
-    ..findProxy = (uri) {
-      final environmentProxy = HttpClient.findProxyFromEnvironment(uri);
-      return environmentProxy == 'DIRECT'
-          ? systemProxy ?? 'DIRECT'
-          : environmentProxy;
-    };
-  client.connectionFactory = (uri, proxyHost, proxyPort) async {
+  return PathClient(
+    label: '目录',
+    configure: (client) {
+      client.connectionTimeout = const Duration(seconds: 6);
+      if (systemProxy != null) {
+        client.findProxy = (uri) {
+          final configured = HttpClient.findProxyFromEnvironment(uri);
+          return configured == 'DIRECT' ? systemProxy : configured;
+        };
+      }
+      client.connectionFactory = CatalogConnector().connect;
+    },
+  );
+}
+
+/// Shared by catalog search and verified collection sources. Share DNS work
+/// only while pending so a VPN change cannot reuse a cached address list.
+class CatalogConnector {
+  CatalogConnector({
+    this.lookup = InternetAddress.lookup,
+    this.dial = connectCatalogTls,
+  });
+
+  final Future<List<InternetAddress>> Function(String) lookup;
+  final Future<ConnectionTask<SecureSocket>> Function(
+    InternetAddress,
+    int,
+    String,
+  )
+  dial;
+  final _pending = <String, Future<List<InternetAddress>>>{};
+
+  Future<ConnectionTask<Socket>> connect(
+    Uri uri,
+    String? proxyHost,
+    int? proxyPort,
+  ) async {
     if (!_isHttpsHost(uri)) throw const SocketException('需要公开 HTTPS 地址');
-    final addresses = await InternetAddress.lookup(uri.host);
-    final address = addresses.where(_publicAddress).firstOrNull;
-    if (address == null) throw const SocketException('未解析到公网地址');
-    // HttpClient handles TLS after CONNECT for a proxy, but a custom
-    // direct connection factory has to return an already secure socket.
+    final dns = Stopwatch()..start();
+    final addresses = await (_pending[uri.host] ??= lookup(uri.host)
+        .timeout(const Duration(seconds: 4))
+        .whenComplete(() {
+          _pending.remove(uri.host);
+        }));
+    NetworkStats.add('目录 DNS ${dns.elapsedMilliseconds} ms');
+    final valid = addresses.where(_publicAddress).toSet().toList();
+    if (valid.isEmpty) throw const SocketException('未解析到公网地址');
+    // HttpClient performs CONNECT and TLS. Never race a configured proxy
+    // against a direct connection.
     if (proxyHost != null) return Socket.startConnect(proxyHost, proxyPort!);
-    return connectCatalogTls(address, uri.port, uri.host);
-  };
-  return IOClient(client);
+    if (valid.length == 1) return dial(valid.first, uri.port, uri.host);
+
+    // Respect the system's first choice, but try the other family next.
+    final other = valid.indexWhere((a) => a.type != valid.first.type);
+    if (other > 1) valid.insert(1, valid.removeAt(other));
+    final result = Completer<SecureSocket>();
+    final active = <ConnectionTask<SecureSocket>>{};
+    Timer? timer;
+    var next = 0;
+    var pending = 0;
+
+    void stop() {
+      timer?.cancel();
+      for (final task in active) {
+        task.cancel();
+      }
+    }
+
+    Future<void> attempt() async {
+      timer?.cancel();
+      if (result.isCompleted || next >= valid.length) return;
+      final address = valid[next++];
+      pending++;
+      // Bound speculative handshakes per origin. Only the winner receives
+      // the HTTP request. Immediate failures release a slot without delay.
+      if (next < valid.length && pending < 4) {
+        timer = Timer(const Duration(milliseconds: 200), attempt);
+      }
+      ConnectionTask<SecureSocket>? task;
+      try {
+        task = await dial(address, uri.port, uri.host);
+        active.add(task);
+        if (result.isCompleted) task.cancel();
+        final socket = await task.socket;
+        if (result.isCompleted) {
+          socket.destroy();
+          return;
+        }
+        active.remove(task);
+        result.complete(socket);
+        stop();
+      } catch (error, stack) {
+        active.remove(task);
+        pending--;
+        if (result.isCompleted) return;
+        if (next < valid.length) {
+          unawaited(attempt());
+        } else if (pending == 0) {
+          result.completeError(error, stack);
+        }
+      }
+    }
+
+    unawaited(attempt());
+    return ConnectionTask.fromSocket(result.future, () {
+      if (result.isCompleted) return;
+      result.completeError(const SocketException('目录连接已取消'));
+      stop();
+    });
+  }
 }
 
 /// Connect to the validated IP but verify the certificate against the DNS name.
@@ -690,10 +792,17 @@ Future<ConnectionTask<SecureSocket>> connectCatalogTls(
   int port,
   String host,
 ) async {
+  final clock = Stopwatch()..start();
+  final family = address.type == InternetAddressType.IPv6 ? 'IPv6' : 'IPv4';
   final tcp = await Socket.startConnect(address, port);
-  final tls = tcp.socket.then(
-    (socket) => SecureSocket.secure(socket, host: host),
-  );
+  final tls = tcp.socket.then((socket) async {
+    final elapsed = clock.elapsedMilliseconds;
+    final secure = await SecureSocket.secure(socket, host: host);
+    NetworkStats.add(
+      '目录 $family TCP $elapsed ms · TLS ${clock.elapsedMilliseconds - elapsed} ms',
+    );
+    return secure;
+  });
   return ConnectionTask.fromSocket(tls, tcp.cancel);
 }
 

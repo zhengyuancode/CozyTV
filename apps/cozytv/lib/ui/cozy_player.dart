@@ -1,8 +1,11 @@
 import 'dart:async';
 
-import 'package:flutter/foundation.dart' show ValueNotifier;
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, ValueNotifier, defaultTargetPlatform;
 import 'package:media_kit/media_kit.dart';
 
+import '../engine/dev_log.dart';
+import '../engine/network_path.dart';
 import 'playback_cache.dart';
 
 bool cozyNetworkReadFailure(String message) => RegExp(
@@ -85,6 +88,25 @@ class CozyPlayer extends Player {
   CozyPlayer({required this.onFailure, super.platformPlayer}) {
     _errors = stream.error.listen(_handleError);
     _positionEvents = stream.position.listen((raw) {
+      if (!_acceptPositions) return;
+      // Native stop/open can deliver a final timestamp from the old file.
+      // Wait for forward motion on the new timeline before detecting jumps.
+      if (_starting) {
+        final first = _startupSample;
+        if (first == null ||
+            raw < first ||
+            raw - first > const Duration(seconds: 3)) {
+          _startupSample = raw;
+        }
+        if (raw - _startupSample! < const Duration(seconds: 1)) {
+          if ((raw - _startupTarget).abs() <= const Duration(seconds: 2)) {
+            _lastPosition = raw;
+            _positions.add(raw);
+          }
+          return;
+        }
+        _starting = false;
+      }
       // A previous seek can publish its final position after a newer
       // backward seek was submitted. The requested landing is not an ad.
       final expected = _expectedLanding;
@@ -99,11 +121,38 @@ class CozyPlayer extends Player {
       _lastPosition = held;
       _positions.add(held);
       if (!wasHolding && _clock.holding) _skipAdBreak(held);
+      if (wasHolding && !_clock.holding) {
+        final anchor = _pendingAudioRefresh;
+        _pendingAudioRefresh = null;
+        // A hold can also expire while the ad is still playing.
+        if (anchor != null && raw + const Duration(seconds: 2) >= anchor) {
+          unawaited(_refreshAudioOutput());
+        }
+      }
+    });
+    _bufferEvents = stream.buffering.listen((buffering) {
+      if (!_acceptPositions) return;
+      if (buffering) {
+        _stall.start();
+      } else if (_stall.isRunning) {
+        final elapsed = _stall.elapsedMilliseconds;
+        _stall
+          ..stop()
+          ..reset();
+        if (elapsed < 500) return;
+        final ahead = (state.buffer - state.position).inMilliseconds;
+        NetworkStats.add('播放缓冲 $elapsed ms · 剩余 $ahead ms · 倍速 ${state.rate}');
+        devLog(
+          'buffer',
+          'wait=${elapsed}ms ahead=${ahead}ms '
+              'starting=$_starting seek=${_target != null} rate=${state.rate}',
+        );
+      }
     });
     _playing = stream.playing.listen((_) => _updateCache());
     _duration = stream.duration.listen((_) => _updateCache());
     _completed = stream.completed.listen((ended) {
-      if (ended) {
+      if (ended && _acceptPositions) {
         _clock.reset();
         _markEnd();
       }
@@ -112,10 +161,18 @@ class CozyPlayer extends Player {
     // A stalled demuxer stops emitting positions, so the end detector needs its
     // own tick to notice a clock that never arrives at the declared end.
     _endTick = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (state.playing) _checkEnd(state.position);
+      if (_acceptPositions && !_starting && state.playing) {
+        _checkEnd(state.position);
+      }
     });
   }
 
+  final _stall = Stopwatch();
+  StreamSubscription<bool>? _bufferEvents;
+  bool _acceptPositions = true;
+  bool _starting = false;
+  Duration? _startupSample;
+  Duration _startupTarget = Duration.zero;
   final _clock = ProgrammeClock();
   final _positions = StreamController<Duration>.broadcast();
   final _ended = StreamController<bool>.broadcast();
@@ -202,6 +259,24 @@ class CozyPlayer extends Player {
 
   late final StreamSubscription<Duration> _positionEvents;
   Duration? _lastPosition;
+  // Wait for programme timestamps, since a seek can land in another ad.
+  Duration? _pendingAudioRefresh;
+
+  Future<void> _refreshAudioOutput() async {
+    final native = platform;
+    if (native is! NativePlayer) return;
+    devLog(
+      'play',
+      'post-ad audio refresh: ${state.audioParams}, rate=${state.rate}',
+    );
+    try {
+      await native.command(['ao-reload']);
+    } catch (_) {
+      // This internal mpv command is optional. Keep playback running.
+      devLog('play', 'post-ad audio refresh unavailable');
+    }
+  }
+
   DateTime? _lastAdSkip;
   Duration? _adAnchor;
   int _adTry = 0;
@@ -226,11 +301,17 @@ class CozyPlayer extends Player {
   }
 
   void _closeCache() {
+    _acceptPositions = false;
+    _stall
+      ..stop()
+      ..reset();
+    _startupSample = null;
     _seekSerial++;
     resetSeek();
     seekLoading.value = false;
     _clock.reset();
     _lastPosition = null;
+    _pendingAudioRefresh = null;
     _lastAdSkip = null;
     _adAnchor = null;
     _adTry = 0;
@@ -253,11 +334,21 @@ class CozyPlayer extends Player {
             allowWake: () => roomControlsTransport?.call() != true,
           )
         : null;
-    await cache?.prepare();
-    if (_generation != generation) return;
-    await super.open(playable, play: play);
-    if (_generation != generation) return;
-    _cache = cache;
+    try {
+      await cache?.prepare(original: _originalBuffer);
+      if (_generation != generation) return;
+      await super.open(playable, play: play);
+      if (_generation != generation) return;
+      _cache = cache;
+    } finally {
+      if (_cache != cache) cache?.dispose();
+    }
+    _startupTarget = playable is Media
+        ? playable.start ?? Duration.zero
+        : Duration.zero;
+    _lastPosition = _startupTarget;
+    _starting = true;
+    _acceptPositions = true;
     _updateCache();
   }
 
@@ -271,19 +362,7 @@ class CozyPlayer extends Player {
   // five-second timeout would tear down the socket before that retry.
   bool _originalBuffer = false;
   Future<void> configureOriginalBuffer(bool enable) async {
-    final native = platform;
-    if (native is! NativePlayer || enable == _originalBuffer) return;
     _originalBuffer = enable;
-    for (final option in {
-      'network-timeout': enable ? '40' : '5',
-      'cache-pause-wait': enable ? '3' : '1',
-    }.entries) {
-      try {
-        await native.setProperty('options/${option.key}', option.value);
-      } catch (_) {
-        // An older player can still play with its default cache.
-      }
-    }
   }
 
   // Intercept transport controls at the common entry point for the slider,
@@ -377,6 +456,11 @@ class CozyPlayer extends Player {
       });
     }
     if (adBreak == null) {
+      _pendingAudioRefresh = null;
+      if (_starting) {
+        _startupTarget = target;
+        _startupSample = null;
+      }
       _expectedLanding = target;
       _adRetry?.cancel();
       _adRetry = null;
@@ -392,6 +476,9 @@ class CozyPlayer extends Player {
     if (adBreak != null) {
       // Skipping an inserted break keeps the programme timeline pinned; only a
       // real seek (user or episode change) may drop it.
+      if (defaultTargetPlatform == TargetPlatform.windows) {
+        _pendingAudioRefresh = adBreak;
+      }
       _clock.holdAt(adBreak);
       _lastPosition = adBreak;
     } else {
@@ -413,13 +500,15 @@ class CozyPlayer extends Player {
       }
     } catch (_) {
       if (serial == _seekSerial && _target == target) {
+        _pendingAudioRefresh = null;
         if (!quiet) onFailure('无法跳转到指定位置');
         resetSeek();
       }
     } finally {
       _nativeSeek = null;
       done.complete();
-      if (serial == _seekSerial && !state.buffering &&
+      if (serial == _seekSerial &&
+          !state.buffering &&
           (state.position - target).abs().inMilliseconds <= 1200) {
         _finishSoloSeek();
       }
@@ -505,7 +594,9 @@ class CozyPlayer extends Player {
       }
     });
     _progress = stream.position.listen((position) {
-      if (!seekInFlight && !state.buffering && _soloSeek == target &&
+      if (!seekInFlight &&
+          !state.buffering &&
+          _soloSeek == target &&
           (position - target).abs().inMilliseconds <= 1200) {
         _finishSoloSeek();
       }
@@ -562,6 +653,7 @@ class CozyPlayer extends Player {
     await _positionEvents.cancel();
     unawaited(_positions.close());
     unawaited(_ended.close());
+    await _bufferEvents?.cancel();
     await _playing.cancel();
     await _completed.cancel();
     await _duration.cancel();
