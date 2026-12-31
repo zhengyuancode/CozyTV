@@ -364,10 +364,10 @@ void main() {
           };
         });
         addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
-        final a = (await AppleDriveSession.connect(p))!;
+        final a = (await NativeDriveSession.connect(p))!;
         await DriveTransfer(a, prefs).enable(true);
         uid++;
-        final b = (await AppleDriveSession.connect(p))!;
+        final b = (await NativeDriveSession.connect(p))!;
         expect(DriveTransfer(b, prefs).enabled, isNull);
         expect(a.scope, isNot(b.scope));
         await a.close();

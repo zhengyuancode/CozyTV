@@ -33,6 +33,7 @@ import 'room_panel.dart';
 import 'room_playback.dart';
 import 'network_image.dart';
 import 'search_suggestions.dart';
+import 'tv_navigation.dart';
 
 typedef _SearchKey = (CozySource, String, String);
 typedef _SearchGroup = MapEntry<_SearchKey, List<CozySearchHit>>;
@@ -82,9 +83,11 @@ class _CozyHomeState extends State<CozyHome> with WidgetsBindingObserver {
   );
   final _search = TextEditingController();
   final _searchFocus = FocusNode(debugLabel: '搜索与历史建议');
+  final _suggestionRevision = ValueNotifier(0);
   late final _searchSuggestionChanges = Listenable.merge([
     _search,
     _searchFocus,
+    _suggestionRevision,
   ]);
   late final Future<void> _sourcesReady;
   late final Future<SharedPreferences> _historyReady;
@@ -523,6 +526,7 @@ class _CozyHomeState extends State<CozyHome> with WidgetsBindingObserver {
 
   void _saveHistory(List<String> entries) {
     setState(() => _history = entries);
+    _suggestionRevision.value++;
     _historyWrites = _historyWrites
         .then((_) async {
           final prefs = await _historyReady;
@@ -1291,6 +1295,7 @@ class _CozyHomeState extends State<CozyHome> with WidgetsBindingObserver {
     ++_recommendationRequest;
     _searchRun?.cancel();
     _searchFocus.dispose();
+    _suggestionRevision.dispose();
     _search.dispose();
     _recommendations.close();
     _engine.close();
@@ -1345,28 +1350,87 @@ class _CozyHomeState extends State<CozyHome> with WidgetsBindingObserver {
     );
   }
 
-  Widget _searchField() => Focus(
-    focusNode: _searchFocus,
-    canRequestFocus: false,
-    skipTraversal: true,
-    child: TextField(
-      controller: _search,
-      textInputAction: TextInputAction.search,
-      onSubmitted: (_) => _submitSearch(),
-      onTapOutside: (_) => _searchFocus.unfocus(),
-      decoration: InputDecoration(
-        hintText: '搜索全部内容源',
-        border: const OutlineInputBorder(),
-        suffixIcon: IconButton(
-          onPressed: _submitSearch,
-          icon: const Icon(Icons.search),
+  Widget _searchField() {
+    if (isTv(context)) {
+      return OutlinedButton.icon(
+        autofocus: true,
+        style: OutlinedButton.styleFrom(
+          alignment: Alignment.centerLeft,
+          minimumSize: const Size.fromHeight(54),
+        ),
+        onPressed: () async {
+          final previous = _search.text;
+          final term = await showDialog<String>(
+            context: context,
+            builder: (dialog) => Dialog(
+              child: Container(
+                constraints: const BoxConstraints(maxWidth: 620),
+                padding: const EdgeInsets.all(20),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    TextField(
+                      autofocus: true,
+                      controller: _search,
+                      textInputAction: TextInputAction.search,
+                      decoration: const InputDecoration(hintText: '搜索全部内容源'),
+                      onSubmitted: (text) => Navigator.pop(dialog, text),
+                    ),
+                    Flexible(child: _suggestions(dialog: dialog)),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.end,
+                      children: [
+                        TextButton(
+                          onPressed: () => Navigator.pop(dialog),
+                          child: const Text('取消'),
+                        ),
+                        FilledButton(
+                          onPressed: () => Navigator.pop(dialog, _search.text),
+                          child: const Text('搜索'),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          );
+          if (!mounted) return;
+          _search.text = term ?? previous;
+          if (term != null) await _submitSearch();
+        },
+        icon: const Icon(Icons.search),
+        label: Text(
+          _search.text.isEmpty ? '搜索全部内容源' : _search.text,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
+      );
+    }
+    return Focus(
+      focusNode: _searchFocus,
+      canRequestFocus: false,
+      skipTraversal: true,
+      child: TextField(
+        controller: _search,
+        textInputAction: TextInputAction.search,
+        onSubmitted: (_) => _submitSearch(),
+        onTapOutside: (_) => _searchFocus.unfocus(),
+        decoration: InputDecoration(
+          hintText: '搜索全部内容源',
+          border: const OutlineInputBorder(),
+          suffixIcon: IconButton(
+            onPressed: _submitSearch,
+            icon: const Icon(Icons.search),
+          ),
         ),
       ),
-    ),
-  );
+    );
+  }
 
   Future<void> _toggleSuggestions(bool enabled) async {
     setState(() => _onlineSuggestions = enabled);
+    _suggestionRevision.value++;
     try {
       final prefs = await _historyReady;
       if (!await prefs.setBool(_suggestKey, enabled)) throw StateError('保存失败');
@@ -1375,16 +1439,18 @@ class _CozyHomeState extends State<CozyHome> with WidgetsBindingObserver {
     }
   }
 
-  Widget _suggestions() => ListenableBuilder(
+  Widget _suggestions({BuildContext? dialog}) => ListenableBuilder(
     listenable: _searchSuggestionChanges,
     builder: (context, _) {
-      if (!_searchFocus.hasFocus) return const SizedBox.shrink();
+      if (dialog == null && !_searchFocus.hasFocus) {
+        return const SizedBox.shrink();
+      }
       final value = _search.value;
       final composing =
           value.isComposingRangeValid && !value.composing.isCollapsed;
       return Padding(
         padding: EdgeInsets.only(
-          bottom: MediaQuery.viewInsetsOf(context).bottom,
+          bottom: dialog == null ? MediaQuery.viewInsetsOf(context).bottom : 0,
         ),
         child: CozySearchSuggestions(
           key: ValueKey(composing),
@@ -1399,6 +1465,10 @@ class _CozyHomeState extends State<CozyHome> with WidgetsBindingObserver {
               ? (_) async => const <String>[]
               : _cloudPosters.suggest,
           select: (term) {
+            if (dialog != null) {
+              Navigator.pop(dialog, term);
+              return;
+            }
             _search.text = term;
             _submitSearch();
           },
@@ -1410,7 +1480,17 @@ class _CozyHomeState extends State<CozyHome> with WidgetsBindingObserver {
   );
 
   @override
-  Widget build(BuildContext context) => LayoutBuilder(builder: _buildHome);
+  Widget build(BuildContext context) {
+    final home = LayoutBuilder(builder: _buildHome);
+    if (!isTv(context)) return home;
+    return PopScope(
+      canPop: _searchRun == null,
+      onPopInvokedWithResult: (popped, _) {
+        if (!popped && _searchRun != null) _showRecommendations();
+      },
+      child: home,
+    );
+  }
 
   Widget _buildHome(BuildContext context, BoxConstraints viewport) {
     final run = _searchRun;
@@ -1431,7 +1511,7 @@ class _CozyHomeState extends State<CozyHome> with WidgetsBindingObserver {
       // The search box stays at the top while suggestions cover the grid.
       resizeToAvoidBottomInset: false,
       appBar: AppBar(
-        title: const Text('CozyTV'),
+        title: const FittedBox(fit: BoxFit.scaleDown, child: Text('CozyTV')),
         actions: [
           IconButton(
             tooltip: '观看历史',
@@ -1443,7 +1523,7 @@ class _CozyHomeState extends State<CozyHome> with WidgetsBindingObserver {
                   )
                 : const Icon(Icons.ondemand_video),
           ),
-          RoomButton(lookup: _roomLookup),
+          RoomButton(lookup: _roomLookup, compact: viewport.maxWidth < 460),
           TextButton.icon(
             onPressed: _manageSources,
             icon: const Icon(Icons.settings_input_component),

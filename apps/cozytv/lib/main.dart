@@ -10,6 +10,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'engine/network_path.dart';
 import 'ui/system_proxy.dart';
+import 'ui/tv_navigation.dart';
 import 'engine/app_update.dart';
 import 'engine/drpy_runtime.dart';
 import 'engine/models.dart';
@@ -19,7 +20,7 @@ import 'ui/quark_account.dart';
 import 'ui/update_dialog.dart';
 import 'ui/windows_update_dialog.dart';
 
-void main() {
+void main([List<String> args = const []]) {
   WidgetsFlutterBinding.ensureInitialized();
   NetworkPath.shared.readProxy = readSystemProxy;
   // Checks skip launch maintenance. Keep CLI checks noninteractive unless
@@ -51,7 +52,12 @@ void main() {
   }
   registerCozyExitHandler();
   MediaKit.ensureInitialized();
-  runApp(const CozyTVApp());
+  final tv = Platform.isAndroid && args.contains('cozy-tv');
+  if (tv) {
+    FocusManager.instance.highlightStrategy =
+        FocusHighlightStrategy.alwaysTraditional;
+  }
+  runApp(CozyTVApp(tv: tv));
   if (_openQuarkAccount) return;
   unawaited(cleanCozyQuarkOnLaunch());
   Timer.periodic(
@@ -139,7 +145,8 @@ bool get _openQuarkAccount =>
     Platform.environment['COZYTV_OPEN_QUARK_ACCOUNT'] == '1';
 
 class CozyTVApp extends StatefulWidget {
-  const CozyTVApp({super.key, this.updateChecker});
+  const CozyTVApp({super.key, this.updateChecker, this.tv = false});
+  final bool tv;
   final CozyUpdateChecker? updateChecker;
   @override
   State<CozyTVApp> createState() => _CozyTVAppState();
@@ -229,6 +236,7 @@ class _CozyTVAppState extends State<CozyTVApp> {
   @override
   Widget build(BuildContext context) => MaterialApp(
     navigatorKey: _navigatorKey,
+    builder: widget.tv ? (_, child) => TvNavigation(child: child!) : null,
     title: 'CozyTV',
     debugShowCheckedModeBanner: false,
     theme: ThemeData(
@@ -240,7 +248,8 @@ class _CozyTVAppState extends State<CozyTVApp> {
     home: _openQuarkAccount
         ? const CozyQuarkAccount()
         : CozyHome(
-            roomLinks: (Platform.isIOS || Platform.isMacOS)
+            roomLinks:
+                (Platform.isIOS || Platform.isMacOS || Platform.isAndroid)
                 ? AppLinks().stringLinkStream
                 : null,
           ),

@@ -89,6 +89,7 @@ void main() {
       await until(
         () =>
             host.phase == RoomPhase.approval &&
+            host.peerVersionMatches &&
             guest.phase == RoomPhase.waiting,
       );
       expect(host.code, guest.code);

@@ -19,6 +19,31 @@ flutter test --no-pub
 
 原生平台工程、内置 JS 运行时和已生成的 HTML 解析器都随源码提供。只有修改解析器时才需在 `tool/script_host` 下执行 `npm ci` 和 `npm run build`。
 
+## Android 手机、平板和电视（预览）
+
+在 macOS 或 Linux 上使用 JDK 17、Android SDK 35 和 36、Build Tools 36.0.0、NDK 28.2.13676358、CMake 3.22.1 和 Rust 1.96.0。先设置 `ANDROID_HOME`，按上文完成 Flutter 依赖还原。确认 SDK 许可后，在 `apps/cozytv` 执行：
+
+```sh
+sdkmanager "platforms;android-35" "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358" "cmake;3.22.1"
+rustup toolchain install 1.96.0 --profile minimal --target aarch64-linux-android
+export RUSTUP_TOOLCHAIN=1.96.0
+bash tool/build_android.sh
+```
+
+脚本检查播放器、QuickJS 和「一起看」原生库、APK 签名与 SHA-256。产物在 `build/app/outputs/flutter-apk/app-release.apk`，适用于 Android 7.0 起的 ARM64 设备。应用标识为 `app.cozytv.cozytv`。预览包用本机构建环境的调试密钥签名，CI 的临时密钥可能每次不同。正式分发前需配置并妥善保存固定签名密钥。覆盖安装必须使用相同签名。
+
+Gradle 从锁定的 `iroh_quic` 包编译 Rust 代码。升级时同步核对 `Cargo.lock` 中的 `rustls-platform-verifier-android` 版本、Gradle 的 AAR 版本和 JNI 初始化方法。模拟器构建需按 CPU 添加对应 Rust target，例如 `rustup target add x86_64-linux-android`，再执行 `flutter run`。
+
+在本机 Android 15 和 16 手机模拟器上，若播放器日志出现 `Could not create EGL context for GLES 2.x`，可在专用测试模拟器的开发者选项中为 CozyTV 选择 ANGLE 后重启应用。这里的设置只针对模拟器。使用 ADB 时，用 `adb -s <模拟器序列号>` 指定目标，避免改动真机或其他模拟器。
+
+本机 Android TV 36 模拟器能验证电视启动器和焦点导航，但默认驱动无法创建播放器的 EGL 上下文，强制 ANGLE 后会在系统图形库中崩溃。可在能正常播放的 Android 手机模拟器上横屏，使用以下命令冷启动同一 APK 的电视入口，复测按键。该测试仍需用实体电视补充验证。
+
+```bash
+adb -s "$ANDROID_SERIAL" shell am start -S -n app.cozytv.cozytv/.MainActivity -a android.intent.action.MAIN -c android.intent.category.LEANBACK_LAUNCHER
+```
+
+真机验收应覆盖首次启动、源导入和 JS 搜索、直播与点播、换集和拖动、全屏旋转与返回、弹幕、各网盘登录和退出、历史恢复、代理切换，以及与同 Build 设备互发邀请和同步播放。UC 和百度登录依赖支持独立配置的系统 WebView。仅在无重要数据的测试设备上验证清除本机数据。
+
 ## macOS
 
 在 `apps/cozytv` 下运行 `flutter run -d macos` 调试。构建和封装时使用如下命令。

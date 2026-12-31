@@ -25,8 +25,8 @@ abstract interface class DriveSession {
   Future<void> close();
 }
 
-class AppleDriveSession implements DriveSession {
-  AppleDriveSession._(this.provider, this._handle);
+class NativeDriveSession implements DriveSession {
+  NativeDriveSession._(this.provider, this._handle);
   static const _channel = MethodChannel('cozytv/drive');
   @override
   final CozyCloudProvider provider;
@@ -44,12 +44,20 @@ class AppleDriveSession implements DriveSession {
       }) ==
       true;
 
-  static Future<AppleDriveSession?> connect(CozyCloudProvider p) async {
-    final handle = await _channel.invokeMethod<String>('connect', {
-      'provider': p.name,
-    });
+  static Future<NativeDriveSession?> connect(CozyCloudProvider p) async {
+    String? handle;
+    try {
+      handle = await _channel.invokeMethod<String>('connect', {
+        'provider': p.name,
+      });
+    } on PlatformException catch (e) {
+      if (e.code == 'webview') {
+        throw const DriveProblem('请更新 Android 系统 WebView 后再登录网盘');
+      }
+      rethrow;
+    }
     if (handle == null) return null;
-    final session = AppleDriveSession._(p, handle);
+    final session = NativeDriveSession._(p, handle);
     try {
       final data = await session.call(
         'account',

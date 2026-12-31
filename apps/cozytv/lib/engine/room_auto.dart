@@ -39,6 +39,8 @@ Future<void> _initIroh() async {
       ? '$base/Frameworks/irohdart_ffi.framework/irohdart_ffi'
       : Platform.isWindows
       ? '$base/irohdart_ffi.dll'
+      : Platform.isAndroid
+      ? 'libirohdart_ffi.so'
       : null;
   try {
     await (_initializing ??= quic.Iroh.init(libraryPath: libraryPath));

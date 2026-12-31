@@ -113,6 +113,48 @@ CozyCloudCatalog testCatalog() {
 
 void main() {
   testWidgets(
+    'Android phone handles room invitations before and after rotation',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(360, 740);
+      addTearDown(tester.view.reset);
+      final links = StreamController<String>();
+      addTearDown(links.close);
+      SharedPreferences.setMockInitialValues({});
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: ThemeData(platform: TargetPlatform.android),
+          home: CozyHome(
+            roomLinks: links.stream,
+            cloudCatalog: testCatalog(),
+            recommendations: TestRecommendations(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      tester.view.physicalSize = const Size(393, 851);
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('一起看'), findsOneWidget);
+      expect(find.text('CozyTV'), findsOneWidget);
+      links.add('cozytv://room/2/invalid');
+      await tester.pumpAndSettle();
+      expect(find.byType(RoomPanel), findsNothing);
+      final secret = 'A' * 43;
+      links.add('cozytv://room/2/usw1-1/$secret#$secret');
+      await tester.pumpAndSettle();
+      expect(find.text('加入好友房间？'), findsOneWidget);
+      tester.view.physicalSize = const Size(740, 360);
+      await tester.pumpAndSettle();
+      expect(find.textContaining(secret), findsNothing);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.byType(RoomPanel), findsNothing);
+      expect(find.text('源管理'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
     'catalog offers all providers before duplicate mirrors without opening accounts',
     (tester) async {
       final catalog = CozyCloudCatalog(

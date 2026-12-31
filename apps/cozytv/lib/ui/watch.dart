@@ -13,6 +13,7 @@ import '../engine/quark_vault.dart';
 import '../engine/hls_preparer.dart';
 import '../engine/media_probe.dart';
 import 'cozy_player.dart';
+import 'tv_navigation.dart';
 import '../engine/watch_history.dart';
 import '../engine/title_match.dart';
 import 'quark_account.dart';
@@ -1342,8 +1343,7 @@ class _CozyWatchState extends State<CozyWatch> with WidgetsBindingObserver {
         final blocked = cozyProxyBlocked(detail);
         setState(() {
           _proxyBlocked = blocked;
-          _error =
-              e is TimeoutException || cozyNetworkReadFailure(detail)
+          _error = e is TimeoutException || cozyNetworkReadFailure(detail)
               ? (_sourceLocked ? '网络读取超时，请重试或请房主换线' : '网络读取超时，请重试或切换线路')
               : blocked
               ? '无法播放：片源拒绝了当前网络，可能限制代理或 VPN，请关闭 VPN 后重试（${cozyPlaybackReason(detail)}）'
@@ -1518,6 +1518,7 @@ class _CozyWatchState extends State<CozyWatch> with WidgetsBindingObserver {
     return ColoredBox(
       color: const Color(0xff000000),
       child: InkWell(
+        autofocus: canPick && isTv(context),
         onTap: canPick ? () => _danmaku.showEpisodes(context, _player) : null,
         child: Center(
           child: Column(
@@ -1535,9 +1536,9 @@ class _CozyWatchState extends State<CozyWatch> with WidgetsBindingObserver {
               ),
               if (canPick) ...[
                 const SizedBox(height: 6),
-                const Text(
-                  '点击这里选择剧集',
-                  style: TextStyle(color: Colors.white60, fontSize: 13),
+                Text(
+                  isTv(context) ? '按确定键选择剧集' : '点击这里选择剧集',
+                  style: const TextStyle(color: Colors.white60, fontSize: 13),
                 ),
               ],
             ],
@@ -1573,7 +1574,12 @@ class _CozyWatchState extends State<CozyWatch> with WidgetsBindingObserver {
             child: Center(
               key: _videoKey,
               child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 1100),
+                constraints: BoxConstraints(
+                  maxWidth: 1100,
+                  maxHeight: isTv(context)
+                      ? MediaQuery.sizeOf(context).height * .67
+                      : double.infinity,
+                ),
                 child: AspectRatio(
                   aspectRatio: 16 / 9,
                   child: Stack(

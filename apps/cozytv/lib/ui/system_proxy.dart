@@ -5,7 +5,10 @@ import 'package:flutter/services.dart';
 import '../engine/network_path.dart';
 
 Future<ProxySettings> readSystemProxy() async {
-  if (!Platform.isMacOS && !Platform.isWindows && !Platform.isIOS) {
+  if (!Platform.isMacOS &&
+      !Platform.isWindows &&
+      !Platform.isIOS &&
+      !Platform.isAndroid) {
     return const ProxySettings();
   }
   final value = await const MethodChannel('cozytv/network')

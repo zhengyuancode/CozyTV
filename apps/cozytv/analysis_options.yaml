@@ -5,4 +5,5 @@ analyzer:
     - macos/**
     - packages/cozy_js_runtime/**
     - ios/**
+    - android/**
 include: package:flutter_lints/flutter.yaml

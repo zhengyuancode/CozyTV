@@ -7,8 +7,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 /// 本机安全存储中的键都由应用以 cozytv. 开头命名。
 const cozySecretKeyPrefix = 'cozytv.';
 
-/// 只有 macOS 和 iOS 在应用内提供清除本机数据入口。
-bool get cozyClearLocalDataAvailable => Platform.isMacOS || Platform.isIOS;
+bool get cozyClearLocalDataAvailable =>
+    Platform.isMacOS || Platform.isIOS || Platform.isAndroid;
 
 bool isCozySecretKey(String key) => key.startsWith(cozySecretKeyPrefix);
 
@@ -32,6 +32,11 @@ Future<void> clearCozyLocalData({
   Future<Map<String, String>> Function()? readSecrets,
   Future<void> Function(String key)? deleteSecret,
 }) async {
+  if (Platform.isAndroid && preferences == null) {
+    // Android also clears WebView profiles, caches and the Keystore, then stops the process.
+    await _localData.invokeMethod<void>('clear');
+    return;
+  }
   final read =
       readSecrets ??
       () => Platform.isMacOS

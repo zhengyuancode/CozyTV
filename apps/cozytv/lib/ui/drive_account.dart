@@ -10,7 +10,7 @@ import 'drive_mount_dialog.dart';
 
 Future<DriveTransfer?> connectDrive(CozyCloudProvider provider) async {
   final prefs = await SharedPreferences.getInstance();
-  final session = await AppleDriveSession.connect(provider);
+  final session = await NativeDriveSession.connect(provider);
   return session == null
       ? null
       : DriveTransfer(
@@ -77,7 +77,7 @@ class _CozyDriveAccountState extends State<CozyDriveAccount> {
   Future<void> _auth(bool logout) async {
     _release();
     _changed = true;
-    final ok = await AppleDriveSession.authorize(
+    final ok = await NativeDriveSession.authorize(
       widget.provider,
       logout: logout,
     );

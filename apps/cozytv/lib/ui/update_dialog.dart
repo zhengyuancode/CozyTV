@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../engine/app_update.dart';
@@ -12,6 +13,9 @@ String cozyUpdateHint({bool canInstallInApp = false, String? platform}) {
   final os = (platform ?? Platform.operatingSystem).toLowerCase();
   if (os == 'windows') {
     return '点「查看发布页」下载新版 ZIP，完整解压到新目录后运行 CozyTV.exe，保留同目录的 DLL、data 子目录、uninstall.exe 和 updater.exe。';
+  }
+  if (os == 'android') {
+    return '点「查看发布页」下载与设备兼容、签名相同的新版 APK，直接覆盖安装。请勿先卸载，否则会丢失本机设置、观看历史和登录状态。';
   }
   if (os == 'ios') {
     return '点「查看发布页」下载新版 CozyTV.ipa，在 SideInstaller 的「安装 → 自定义 .ipa → 导入 .ipa」选择新版，沿用原 Apple ID、签名团队和默认应用标识点「按原样安装」。不要先卸载旧版，设置、观看历史和登录状态会保留。';
@@ -102,6 +106,11 @@ Future<CozyUpdateAction?> showCozyUpdateDialog(
 
 Future<bool> openCozyReleasePage(Uri uri) async {
   try {
+    if (Platform.isAndroid) {
+      return await const MethodChannel('cozytv/network')
+              .invokeMethod<bool>('openRelease', uri.toString()) ??
+          false;
+    }
     if (Platform.isMacOS) {
       await Process.start('open', [
         uri.toString(),

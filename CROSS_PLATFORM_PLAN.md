@@ -1,6 +1,6 @@
 # CozyTV 跨平台开发计划
 
-[客户端工程](apps/cozytv/) 包含 macOS、iOS 和 Windows 三个平台入口。当前功能和使用说明见[客户端文档](apps/cozytv/README.md)，模块位置见[项目结构](PROJECT_STRUCTURE.md)。
+[客户端工程](apps/cozytv/) 包含 macOS、iOS、Windows 和 Android 四个平台入口。当前功能和使用说明见[客户端文档](apps/cozytv/README.md)，模块位置见[项目结构](PROJECT_STRUCTURE.md)。
 
 ## 1. 共享代码
 
@@ -10,7 +10,7 @@
 
 - macOS 和 iOS 重点验证签名更新、账号存取、原画缓冲和网络切换后的联机体验。
 - Windows 通过原生桌面工程构建，重点验证媒体解码、音轨、字幕和窗口操作。
-- Android 和 Android TV 属于后续适配方向。电视端需要单独设计焦点导航，用真实遥控器和目标设备验证。
+- Android 手机、平板和电视共用 ARM64 安装包，电视已接入焦点导航和播放器遥控器按键。仍需在真机验证播放、账号、跨平台房间和不同型号的遥控器。
 - 其他电视系统根据设备需求另行评估。
 
 ## 3. 播放与系统集成

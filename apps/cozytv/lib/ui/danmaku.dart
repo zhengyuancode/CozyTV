@@ -19,6 +19,8 @@ import 'room_chat.dart';
 import 'room_playback.dart';
 import 'danmaku_overlay.dart';
 import 'cozy_player.dart';
+import 'tv_navigation.dart';
+import 'tv_controls.dart';
 
 class CozyDanmaku extends ChangeNotifier {
   CozyDanmaku({CozyDanmakuClient? client})
@@ -692,6 +694,13 @@ class CozyDanmaku extends ChangeNotifier {
                               ChoiceChip(
                                 label: Text(ep.name),
                                 selected: selected == ep,
+                                autofocus:
+                                    isTv(ctx) &&
+                                    ep ==
+                                        (selected ??
+                                            lines
+                                                .expand((l) => l.episodes)
+                                                .first),
                                 onSelected: (_) {
                                   Navigator.pop(ctx);
                                   if (selected != ep &&
@@ -846,7 +855,8 @@ class CozyDanmaku extends ChangeNotifier {
   Widget seekIndicator(CozyPlayer player) => IgnorePointer(
     child: ListenableBuilder(
       listenable: Listenable.merge([this, player.seekLoading]),
-      builder: (_, _) => !player.seekLoading.value || _opening || message != null
+      builder: (_, _) =>
+          !player.seekLoading.value || _opening || message != null
           ? const SizedBox.shrink()
           // During a shared seek either peer may be waiting for the other.
           // Don't add synchronous mpv speed reads to the room's decoder checks.
@@ -963,7 +973,9 @@ class CozyDanmaku extends ChangeNotifier {
         this,
         if (player is CozyPlayer) player.seekLoading,
       ]),
-      builder: (_, _) => _opening || message != null ||
+      builder: (_, _) =>
+          _opening ||
+              message != null ||
               (player is CozyPlayer && player.seekLoading.value)
           ? const SizedBox.shrink()
           : CozyBufferingIndicator(
@@ -971,6 +983,33 @@ class CozyDanmaku extends ChangeNotifier {
               requiredRate: requiredRate,
             ),
     );
+    if (isTv(state.context)) {
+      return ListenableBuilder(
+        listenable: Listenable.merge([this, roomPlayback?.room ?? watchRoom]),
+        builder: (ctx, _) {
+          if (lines.isNotEmpty && selected == null) {
+            return const SizedBox.shrink();
+          }
+          final playback = roomPlayback;
+          return TvControls(
+            player: player,
+            title: [
+              _title,
+              if (_episode.isNotEmpty && _episode != _title) _episode,
+            ].join(' · '),
+            indicator: indicator,
+            actions: {
+              if (lines.isNotEmpty && playback?.sourceLocked != true)
+                '选集与线路': () => showEpisodes(ctx, player),
+              '播放设置': () => _panel(ctx, player),
+              '弹幕设置': () => _danmakuPanel(ctx),
+              if (playback != null && playback.room.active)
+                '一起看': () => showWatchRoom(ctx, playback: playback),
+            },
+          );
+        },
+      );
+    }
     final top = <Widget>[
       _ControlsPresence(visible: _controlsVisible),
       Expanded(

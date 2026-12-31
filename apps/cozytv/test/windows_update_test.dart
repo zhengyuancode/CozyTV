@@ -349,6 +349,9 @@ void main() {
   test(
     'update hint tells each platform how to update after opening GitHub',
     () {
+      final android = cozyUpdateHint(platform: 'android');
+      expect(android, contains('APK'));
+      expect(android, contains('签名相同'));
       final ios = cozyUpdateHint(canInstallInApp: false, platform: 'ios');
       expect(ios, contains('SideInstaller'));
       expect(ios, contains('自定义 .ipa'));
