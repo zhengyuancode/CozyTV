@@ -5,8 +5,8 @@ import 'package:http/http.dart' as http;
 import 'package:xml/xml.dart';
 
 // Keep in sync with the version in pubspec.yaml (covered by app_update_test).
-const cozyAppVersion = '0.1.14';
-const cozyAppBuild = 89;
+const cozyAppVersion = '0.1.15';
+const cozyAppBuild = 90;
 
 const cozyReleaseRepository = 'zhengyuancode/CozyTV';
 const cozyReleasesFeed =
