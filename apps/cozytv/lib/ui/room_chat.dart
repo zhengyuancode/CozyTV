@@ -355,7 +355,11 @@ class _RoomChatState extends State<RoomChat> {
                       const SizedBox(width: 8),
                       Expanded(
                         child: Text(
-                          room.host
+                          room.reconnecting
+                              ? '正在自动重连…'
+                              : room.peerAway
+                              ? (room.host ? '好友已切到后台' : '房主已切到后台')
+                              : room.host
                               ? room.showAdNotice
                                     ? '正在跳过广告，请稍后…'
                                     : room.peerSlow

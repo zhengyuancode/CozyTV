@@ -33,6 +33,7 @@ import 'room_panel.dart';
 import 'room_playback.dart';
 import 'network_image.dart';
 import 'search_suggestions.dart';
+import 'tv_search.dart';
 import 'tv_navigation.dart';
 
 typedef _SearchKey = (CozySource, String, String);
@@ -1360,39 +1361,68 @@ class _CozyHomeState extends State<CozyHome> with WidgetsBindingObserver {
         ),
         onPressed: () async {
           final previous = _search.text;
+          final prefs = await _historyReady;
+          if (!mounted) return;
+          const key = 'cozytv.tvInitialSuggestions';
           final term = await showDialog<String>(
             context: context,
-            builder: (dialog) => Dialog(
-              child: Container(
-                constraints: const BoxConstraints(maxWidth: 620),
-                padding: const EdgeInsets.all(20),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    TextField(
-                      autofocus: true,
-                      controller: _search,
-                      textInputAction: TextInputAction.search,
-                      decoration: const InputDecoration(hintText: '搜索全部内容源'),
-                      onSubmitted: (text) => Navigator.pop(dialog, text),
+            builder: (_) => TvSearch(
+              local: [
+                ..._history,
+                if (previous.isNotEmpty) previous,
+                ...?_page?.items.map((item) => item.title),
+              ],
+              online: prefs.getBool(key) ?? _onlineSuggestions,
+              toggleOnline: (enabled) async {
+                try {
+                  if (!await prefs.setBool(key, enabled)) {
+                    throw StateError('保存失败');
+                  }
+                } catch (_) {
+                  if (mounted) _message('联想设置仅本次生效');
+                }
+              },
+              systemKeyboard: (query) async {
+                _search.text = query.isEmpty ? previous : query;
+                return showDialog<String>(
+                  context: context,
+                  builder: (dialog) => Dialog(
+                    child: Container(
+                      constraints: const BoxConstraints(maxWidth: 620),
+                      padding: const EdgeInsets.all(20),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          TextField(
+                            autofocus: true,
+                            controller: _search,
+                            textInputAction: TextInputAction.search,
+                            decoration: const InputDecoration(
+                              hintText: '搜索全部内容源',
+                            ),
+                            onSubmitted: (text) => Navigator.pop(dialog, text),
+                          ),
+                          Flexible(child: _suggestions(dialog: dialog)),
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.end,
+                            children: [
+                              TextButton(
+                                onPressed: () => Navigator.pop(dialog),
+                                child: const Text('取消'),
+                              ),
+                              FilledButton(
+                                onPressed: () =>
+                                    Navigator.pop(dialog, _search.text),
+                                child: const Text('搜索'),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
                     ),
-                    Flexible(child: _suggestions(dialog: dialog)),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.end,
-                      children: [
-                        TextButton(
-                          onPressed: () => Navigator.pop(dialog),
-                          child: const Text('取消'),
-                        ),
-                        FilledButton(
-                          onPressed: () => Navigator.pop(dialog, _search.text),
-                          child: const Text('搜索'),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
+                  ),
+                );
+              },
             ),
           );
           if (!mounted) return;
@@ -1401,7 +1431,7 @@ class _CozyHomeState extends State<CozyHome> with WidgetsBindingObserver {
         },
         icon: const Icon(Icons.search),
         label: Text(
-          _search.text.isEmpty ? '搜索全部内容源' : _search.text,
+          _search.text.isEmpty ? '搜索全部内容源 · 支持拼音首字母' : _search.text,
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
         ),

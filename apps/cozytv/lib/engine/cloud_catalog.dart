@@ -15,6 +15,7 @@ import 'source_discovery.dart'
     show
         cozyInterleave,
         cozyRepositoryLimit,
+        cozyRepositoryCdn,
         cozySourceIdentity,
         cozyRepositoryUri,
         cozyCheckedRepository,

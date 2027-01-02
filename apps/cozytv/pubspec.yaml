@@ -1,7 +1,7 @@
 name: cozytv
 description: CozyTV cross-platform media client.
 publish_to: none
-version: 0.1.15+90
+version: 0.1.16+91
 environment:
   sdk: '>=3.14.0 <4.0.0'
   flutter: '>=3.50.0'
@@ -11,6 +11,7 @@ dependencies:
   archive: ^4.7.1
   crypto: ^3.0.8
   http: ^1.6.0
+  lpinyin: ^2.0.3
   pointycastle: ^4.0.0
   html: ^0.15.7
   xml: ^7.2.0

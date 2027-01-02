@@ -2,9 +2,11 @@ part of 'room_link.dart';
 
 // Never dial an arbitrary relay URL from clipboard input. Only a short region
 // label on iroh's fixed public relay domain can appear in an invitation.
-class AutoInvite implements RoomInvitation {
+class AutoInvite extends RoomInvitation {
   AutoInvite._(this._region, this._id, this._token);
-  final String _region, _id, _token;
+  final String _region, _id;
+  @override
+  final String _token;
   @override
   bool get reverse => false;
   @override
@@ -55,9 +57,9 @@ Future<void> _release(quic.Endpoint endpoint) async {
   } catch (_) {}
 }
 
-/// Owns the native endpoint until cancelled or handed off to the accepted
-/// wire. No persistent identity, pkarr publication, or public room directory.
-class AutoRoom implements RoomServer {
+/// Hosts keep the endpoint for authenticated returns. Diallers transfer it
+/// to their wire. No persistent identity, pkarr publication, or public room directory.
+class AutoRoom extends RoomServer {
   AutoRoom({this.relayOnlyForTest = false});
   final bool relayOnlyForTest;
   quic.Endpoint? _endpoint;
@@ -192,15 +194,12 @@ class AutoRoom implements RoomServer {
       _pending.add(wire);
       wire.disconnected = () => _pending.remove(wire);
       wire.receive = (p) {
-        if (_closed || p['op'] != 'join' || p['token'] != invite._token) {
+        if (_closed || !_admitToken(p)) {
           wire.close();
           return;
         }
-        ep.setAlpns([]);
         _pending.remove(wire);
-        pipe.owner = ep;
-        _endpoint = null;
-        close();
+        pipe.localId = ep.id.toHex();
         wire.authenticated();
         accept(wire);
       };
@@ -236,12 +235,13 @@ class _QuicPipe {
   final quic.RecvStream recv;
   final bool forceRelay;
   quic.Endpoint? owner;
+  String? localId;
   bool writing = false;
 
   // Display a short fingerprint of both authenticated, per-room identities.
   // Each end computes this locally. Do not trust a comparison code from a peer.
   String get pairingCode {
-    final ids = [owner!.id.toHex(), connection.remoteId.toHex()]..sort();
+    final ids = [localId ?? owner!.id.toHex(), connection.remoteId.toHex()]..sort();
     final digest = sha256
         .convert(ascii.encode([_protocol, ...ids].join('/')))
         .bytes;
@@ -257,7 +257,7 @@ class _QuicPipe {
       while (!wire._closed) {
         final chunk = await recv.read(8192);
         if (chunk == null) break;
-        wire._receive(chunk);
+        if (!wire._closing) wire._receive(chunk);
       }
     } catch (_) {
       // Drop malformed and interrupted streams without logging payloads.
@@ -273,7 +273,11 @@ class _QuicPipe {
       writing = false;
       if (!wire._closed) wire._flush();
       // A frame queued behind this write still needs its own pass.
-      if (wire._closing && wire._out.isEmpty && !writing) wire.close();
+      if (wire._closing && !wire._closed && wire._out.isEmpty && !writing) {
+        // writeAll only enqueues bytes. Let the peer read bye and close its
+        // side before releasing the endpoint (bounded by _flushDeadline).
+        await send.finish();
+      }
     } catch (_) {
       wire.close();
     }

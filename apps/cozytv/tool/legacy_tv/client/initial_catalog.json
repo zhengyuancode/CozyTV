@@ -1,0 +1,94 @@
+{
+  "discovered": [
+    {
+      "key": "auto:[1,\"https://api.juliang.live/api/provide/vod?\"]",
+      "name": "巨量资源",
+      "api": "https://api.juliang.live/api/provide/vod",
+      "type": 1,
+      "origins": [
+        "https://raw.githubusercontent.com/WDXwang/maccms-source-checker/main/output/tvbox.json"
+      ]
+    },
+    {
+      "key": "auto:[1,\"https://360zyzz.com/api.php/provide/vod?\"]",
+      "name": "🎬360 资源",
+      "api": "https://360zyzz.com/api.php/provide/vod/",
+      "type": 1,
+      "origins": [
+        "https://raw.githubusercontent.com/vodtv/api/main/jingjian.json"
+      ]
+    },
+    {
+      "key": "auto:[1,\"https://api.ffzyapi.com/api.php/provide/vod?\"]",
+      "name": "🎬非凡资源",
+      "api": "https://api.ffzyapi.com/api.php/provide/vod/",
+      "type": 1,
+      "origins": [
+        "https://raw.githubusercontent.com/vodtv/api/main/jingjian.json"
+      ]
+    },
+    {
+      "key": "auto:[1,\"https://360zy.com/api.php/provide/vod?\"]",
+      "name": "360采集",
+      "api": "https://360zy.com/api.php/provide/vod",
+      "type": 1,
+      "origins": [
+        "https://raw.githubusercontent.com/WDXwang/maccms-source-checker/main/output/tvbox.json"
+      ]
+    },
+    {
+      "key": "auto:[1,\"https://api.ukuapi88.com/api.php/provide/vod?\"]",
+      "name": "🎬U酷影视",
+      "api": "https://api.ukuapi88.com/api.php/provide/vod/",
+      "type": 1,
+      "origins": [
+        "https://raw.githubusercontent.com/vodtv/api/main/jingjian.json"
+      ]
+    },
+    {
+      "key": "auto:[1,\"https://bfzy2.tv/api.php/provide/vod?\"]",
+      "name": "暴风┃镜像",
+      "api": "https://bfzy2.tv/api.php/provide/vod",
+      "type": 1,
+      "origins": [
+        "https://raw.githubusercontent.com/WDXwang/maccms-source-checker/main/output/tvbox.json"
+      ]
+    },
+    {
+      "key": "auto:[1,\"https://lzizy8.com/api.php/provide/vod?\"]",
+      "name": "量子┃二号",
+      "api": "https://lzizy8.com/api.php/provide/vod",
+      "type": 1,
+      "origins": [
+        "https://raw.githubusercontent.com/WDXwang/maccms-source-checker/main/output/tvbox.json"
+      ]
+    },
+    {
+      "key": "auto:[1,\"https://api.yyzy-tv.vip/inc/apijson.php?\"]",
+      "name": "优质┃采集",
+      "api": "https://api.yyzy-tv.vip/inc/apijson.php",
+      "type": 1,
+      "origins": [
+        "https://raw.githubusercontent.com/WDXwang/maccms-source-checker/main/output/tvbox.json"
+      ]
+    },
+    {
+      "key": "auto:[1,\"https://api.changzhang.tv/api.php/provide/vod?\"]",
+      "name": "厂长┃二号",
+      "api": "https://api.changzhang.tv/api.php/provide/vod",
+      "type": 1,
+      "origins": [
+        "https://raw.githubusercontent.com/WDXwang/maccms-source-checker/main/output/tvbox.json"
+      ]
+    },
+    {
+      "key": "auto:[1,\"https://api.dyttcj.com/api.php/provide/vod?\"]",
+      "name": "🍀┃天堂┃资源",
+      "api": "https://api.dyttcj.com/api.php/provide/vod",
+      "type": 1,
+      "origins": [
+        "https://raw.githubusercontent.com/WDXwang/maccms-source-checker/main/output/tvbox.json"
+      ]
+    }
+  ]
+}

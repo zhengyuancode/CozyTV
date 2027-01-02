@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../engine/danmaku.dart';
+import 'tv_navigation.dart';
 
 typedef DanmakuSelection = ({
   String title,
@@ -84,7 +85,7 @@ class _DanmakuSearchState extends State<DanmakuSearchDialog> {
   }
 
   Future<void> _search() async {
-    FocusScope.of(context).unfocus();
+    if (!isTv(context)) FocusScope.of(context).unfocus();
     final title = _title.text.trim();
     setState(() {
       _clear();
@@ -144,7 +145,7 @@ class _DanmakuSearchState extends State<DanmakuSearchDialog> {
   }
 
   Future<void> _choose(DanmakuEpisode episode) async {
-    FocusScope.of(context).unfocus();
+    if (!isTv(context)) FocusScope.of(context).unfocus();
     // A second tap supersedes a slow earlier download. Only the latest
     // request can dismiss the sheet or change its status.
     if (_busy && (_pending == null || _pending == episode)) return;
@@ -186,6 +187,52 @@ class _DanmakuSearchState extends State<DanmakuSearchDialog> {
     });
   }
 
+  // Traversing past an editable field must not open the system keyboard.
+  Widget _tvField(String label, TextEditingController controller) =>
+      OutlinedButton.icon(
+        icon: const Icon(Icons.edit_outlined),
+        label: Text(
+          '$label  ${controller.text}',
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
+        onPressed: _busy
+            ? null
+            : () async {
+                var draft = controller.text;
+                final result = await showDialog<String>(
+                  context: context,
+                  builder: (dialog) => AlertDialog(
+                    scrollable: true,
+                    content: TextFormField(
+                      initialValue: draft,
+                      autofocus: true,
+                      decoration: InputDecoration(labelText: label),
+                      onChanged: (text) => draft = text,
+                      onFieldSubmitted: (text) => Navigator.pop(dialog, text),
+                    ),
+                    actions: [
+                      FilledButton(
+                        onPressed: () => Navigator.pop(dialog, draft),
+                        child: const Text('确定'),
+                      ),
+                    ],
+                  ),
+                );
+                if (!mounted || result == null || result == controller.text) {
+                  return;
+                }
+                setState(() {
+                  controller.text = result;
+                  if (controller == _title) {
+                    _clear();
+                  } else if (_episodes.isNotEmpty) {
+                    _message = null;
+                  }
+                });
+              },
+      );
+
   @override
   Widget build(BuildContext context) {
     final query = filter;
@@ -216,6 +263,7 @@ class _DanmakuSearchState extends State<DanmakuSearchDialog> {
               ],
             ),
             DropdownButton<DanmakuPlatform?>(
+              autofocus: isTv(context),
               value: _platform,
               isExpanded: true,
               hint: const Text('全部平台'),
@@ -244,16 +292,19 @@ class _DanmakuSearchState extends State<DanmakuSearchDialog> {
               ),
 
             const SizedBox(height: 16),
-            TextField(
-              controller: _title,
-              decoration: const InputDecoration(
-                labelText: '片名',
-                border: OutlineInputBorder(),
+            if (isTv(context))
+              _tvField('片名', _title)
+            else
+              TextField(
+                controller: _title,
+                decoration: const InputDecoration(
+                  labelText: '片名',
+                  border: OutlineInputBorder(),
+                ),
+                textInputAction: TextInputAction.search,
+                onChanged: (_) => setState(() => _clear()),
+                onSubmitted: (_) => _search(),
               ),
-              textInputAction: TextInputAction.search,
-              onChanged: (_) => setState(() => _clear()),
-              onSubmitted: (_) => _search(),
-            ),
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
               title: const Text('按集数或集名筛选'),
@@ -263,25 +314,28 @@ class _DanmakuSearchState extends State<DanmakuSearchDialog> {
                   : (value) => setState(() => _useFilter = value),
             ),
             if (_useFilter) ...[
-              TextField(
-                controller: _filter,
-                enabled: !_busy,
-                decoration: const InputDecoration(
-                  labelText: '集数或集名',
-                  hintText: '如 03、第3集、番外或集名',
-                  border: OutlineInputBorder(),
+              if (isTv(context))
+                _tvField('集数或集名', _filter)
+              else
+                TextField(
+                  controller: _filter,
+                  enabled: !_busy,
+                  decoration: const InputDecoration(
+                    labelText: '集数或集名',
+                    hintText: '如 03、第3集、番外或集名',
+                    border: OutlineInputBorder(),
+                  ),
+                  onChanged: (_) => setState(() {
+                    if (_episodes.isNotEmpty) _message = null;
+                  }),
+                  onSubmitted: (_) {
+                    if (_shows.isEmpty) _search();
+                  },
                 ),
-                onChanged: (_) => setState(() {
-                  if (_episodes.isNotEmpty) _message = null;
-                }),
-                onSubmitted: (_) {
-                  if (_shows.isEmpty) _search();
-                },
-              ),
               const SizedBox(height: 10),
             ],
             FilledButton.icon(
-              onPressed: _busy ? null : _search,
+              onPressed: _busy ? (isTv(context) ? () {} : null) : _search,
               icon: const Icon(Icons.search),
               label: const Text('搜索弹幕'),
             ),
@@ -312,6 +366,7 @@ class _DanmakuSearchState extends State<DanmakuSearchDialog> {
               for (final show in _shows)
                 ListTile(
                   contentPadding: EdgeInsets.zero,
+                  autofocus: isTv(context) && show == _shows.first,
                   title: Text(show.title),
                   subtitle: Text(_description(show)),
                   trailing: const Icon(Icons.chevron_right),
@@ -325,6 +380,7 @@ class _DanmakuSearchState extends State<DanmakuSearchDialog> {
             for (final item in matches)
               ListTile(
                 contentPadding: EdgeInsets.zero,
+                autofocus: isTv(context) && item == matches.first,
                 key: ValueKey((item.platform, item.album, item.cid)),
                 title: Text(item.label),
                 selected: _isSelected(item),

@@ -1,0 +1,37 @@
+name: cozytv
+publish_to: none
+version: 0.0.0+1
+environment:
+  sdk: '>=3.8.0 <3.9.0'
+dependencies:
+  flutter:
+    sdk: flutter
+  cozy_js_runtime:
+    path: cozy_js_runtime
+  native_synchronization: 0.3.1
+  archive: ^4.7.1
+  basic_utils: 5.8.2
+  pointycastle: 4.0.0
+  qr_flutter: 4.1.0
+  media_kit: 1.2.6
+  flutter_secure_storage: 9.2.4
+  app_links: 6.4.1
+  iroh_quic:
+    path: iroh_quic
+  cookie_jar: ^4.0.8
+  crypto: ^3.0.6
+  enough_convert: ^1.6.0
+  http: ^1.4.0
+  lpinyin: ^2.0.3
+  html: ^0.15.6
+  xml: ^6.5.0
+  shared_preferences: 2.5.3
+  shared_preferences_android: 2.4.10
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/licenses/script_components.txt
+    - assets/initial_catalog.json

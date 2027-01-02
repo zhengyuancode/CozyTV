@@ -8,10 +8,14 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:iroh_quic/iroh_quic.dart' as quic;
 
-Future<void> until(bool Function() done) async {
+Future<void> until(
+  bool Function() done, {
+  String stage = 'peer',
+  int seconds = 13,
+}) async {
   final clock = Stopwatch()..start();
   while (!done()) {
-    if (clock.elapsed.inSeconds > 13) fail('Timed out waiting for peer');
+    if (clock.elapsed.inSeconds > seconds) fail('Timed out waiting for $stage');
     await Future<void>.delayed(const Duration(milliseconds: 30));
   }
 }
@@ -127,8 +131,36 @@ void main() {
       if (!force) await until(() => !guest.relayed && !host.relayed);
       await Future<void>.delayed(const Duration(seconds: 3));
       expect(guest.connected && host.connected, isTrue);
+      if (force) {
+        for (var i = 1; i <= 36; i++) {
+          guest.report(true, false, ready: i);
+        }
+        await until(() => host.guestReady == 36, stage: 'relay burst');
+        host.dropWireForTest();
+        await until(() => host.reconnecting && guest.reconnecting,
+            stage: 'foreground disconnect');
+        await until(() => !host.reconnecting && !guest.reconnecting,
+            stage: 'foreground recovery', seconds: 40);
+        expect(host.connected && guest.connected && guest.relayed, isTrue);
+      }
+      guest.setBackground(true);
+      guest.dropWireForTest();
+      expect(guest.reconnecting, isTrue);
+      // The host may still see a half-open QUIC stream when the guest
+      // returns. Recovery must work without waiting for its timeout.
+      if (!force) {
+        await until(() => host.reconnecting, stage: 'host disconnect');
+      }
+      guest.setBackground(false);
+      await until(
+        () => !host.reconnecting && !guest.reconnecting,
+        stage: 'authenticated return',
+        seconds: 40, // Allow a retry after an 18-second dial timeout.
+      );
+      expect(guest.chat('back'), isTrue);
+      await until(() => host.messages.length == 3, stage: 'resumed chat');
       host.end();
-      await until(() => !guest.active);
+      await until(() => !guest.active, stage: 'room close');
       expect(guest.messages, isEmpty);
       expect(guest.remote, isNull);
     }, timeout: const Timeout(Duration(minutes: 2)));

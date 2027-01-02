@@ -143,7 +143,9 @@ Future<void> connect(
   expect(a.chat('before'), isFalse);
   expect(b.chat('before'), isFalse);
   expect(guest.remote, isNull);
-  await expectLater(RoomWire.connect(invite), throwsA(isA<SocketException>()));
+  final replay = await RoomWire.connect(invite);
+  replay.receive = (_) => fail('Consumed invitation was accepted');
+  await until(() => replay.closed);
   // The approving side waits until it has verified the joining side's build.
   await until(() => a.peerAppVersion != null);
   expect(a.peerVersionMatches, isTrue);
@@ -191,6 +193,99 @@ void main() {
     addTearDown(room.dispose);
     return room;
   }
+
+  for (final reverse in [false, true]) {
+    test('suspended guest recovers a lost wire reverse=$reverse', () async {
+      final host = session(), guest = session();
+      await connect(host, guest, reverse: reverse);
+      final generation = guest.generation;
+      expect(host.chat('before'), isTrue);
+      await until(() => guest.messages.isNotEmpty);
+      guest.setBackground(true);
+      guest.dropWireForTest();
+      await until(() => host.reconnecting && guest.reconnecting);
+      expect(host.chat('offline'), isFalse);
+      guest.report(true, false, ready: 4);
+      guest.setBackground(false);
+      await until(() => !host.reconnecting && !guest.reconnecting);
+      expect(guest.generation, generation);
+      await until(() => host.guestReady == 4);
+      expect(guest.chat('after'), isTrue);
+      await until(() => host.messages.length == 2);
+      expect(guest.messages.first.text, 'before');
+      guest.end();
+      await until(() => !host.active);
+    });
+  }
+
+  test('foreground playback tolerates a delayed burst of valid reports', () async {
+    final host = session(), guest = session();
+    await connect(host, guest);
+    for (var i = 1; i <= 36; i++) {
+      guest.report(true, false, ready: i);
+    }
+    await until(() => host.guestReady == 36 || !host.active);
+    expect(host.guestReady, 36, reason: host.notice);
+    expect(host.reconnecting || guest.reconnecting, isFalse);
+    expect(host.chat('ok'), isTrue);
+    await until(() => guest.messages.isNotEmpty);
+  });
+
+  test('foreground room still rejects excessive packet floods', () async {
+    final host = session(), guest = session();
+    await connect(host, guest);
+    for (var i = 1; i <= 200; i++) {
+      guest.report(true, false, ready: i);
+    }
+    await until(() => !host.active);
+    expect(host.notice, '房间消息过于频繁，已断开');
+  });
+
+  test('foreground transport loss recovers without a lifecycle event', () async {
+    final host = session(), guest = session();
+    await connect(host, guest);
+    final id = guest.generation;
+    host.dropWireForTest();
+    await until(() => host.reconnecting && guest.reconnecting);
+    await until(() => !host.reconnecting && !guest.reconnecting);
+    expect(guest.generation, id);
+    expect(guest.chat('ok'), isTrue);
+    await until(() => host.messages.isNotEmpty);
+  });
+
+  test('returning guest follows a seek made while disconnected', () async {
+    final host = session(), guest = session();
+    final main = _Backend(), other = _Backend();
+    final owner = _attach(host, main, () => 1);
+    final viewer = _attach(guest, other, () => 1);
+    await connect(host, guest, owner: owner);
+    await until(() => guest.remote != null);
+    viewer.follow();
+    await until(() => host.guestReady > 0 && !guest.remote!.buffering);
+    guest.setBackground(true);
+    guest.dropWireForTest();
+    await until(() => host.reconnecting);
+    const target = Duration(minutes: 2);
+    await main.seek(target);
+    await until(() => owner.syncRound > guest.remote!.sync);
+    guest.setBackground(false);
+    await until(() => other.state.position == target &&
+        host.guestReady == owner.syncRound && !guest.remote!.buffering);
+    expect(viewer.following, isTrue);
+    host.end();
+  });
+
+  test('lost wire expires if the guest never returns', () async {
+    final host = quickRoom(), guest = quickRoom();
+    await connect(host, guest);
+    guest.setBackground(true);
+    await until(() => host.peerAway);
+    guest.dropWireForTest();
+    await until(() => host.reconnecting);
+    await until(() => !host.active && !guest.active);
+    expect(host.notice, '连接中断，房间已关闭');
+    expect(guest.reconnecting, isFalse);
+  });
 
   test('switching to the background keeps the room alive', () async {
     final host = quickRoom(), guest = quickRoom();

@@ -571,6 +571,7 @@ class _CozySourceManagerState extends State<CozySourceManager> {
         'summary':
             '候选 ${report.candidates} · 通过 ${report.accepted.length} · 新增 $added · 重复 ${report.duplicates} · 跳过 ${report.skipped + report.blocked}',
         'repositorySites': report.repositorySites,
+        'offlineCandidates': report.offlineCandidates,
         'repositoriesRead': report.repositoriesRead,
         'repositoriesTotal': repositories.length,
         'adapterVersion': 'unified-1',
@@ -634,6 +635,8 @@ class _CozySourceManagerState extends State<CozySourceManager> {
                 Text(
                   '仓库读取成功 ${record['repositoriesRead']} / ${record['repositoriesTotal']}',
                 ),
+              if (record['offlineCandidates'] case final int n when n > 0)
+                Text('已启用离线清单 · $n 个候选地址，仍需联网检测'),
               Text('${record['summary']}'),
               Text(
                 record['time'] == null

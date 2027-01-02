@@ -21,7 +21,16 @@ String _secret() {
 }
 
 sealed class RoomInvitation {
+  const RoomInvitation();
   String get link;
+  String get _token;
+
+  // Keep the originally verified endpoint and certificate pin. A peer may
+  // supply only the new token, never a different destination.
+  RoomInvitation withToken(String token) => switch (this) {
+    final RoomInvite i => RoomInvite._(i.address, i.port, i.reverse, i.pin, token),
+    final AutoInvite i => AutoInvite._(i._region, i._id, token),
+  };
   bool get reverse;
 
   static RoomInvitation parse(String text) {
@@ -31,13 +40,27 @@ sealed class RoomInvitation {
   }
 }
 
-abstract interface class RoomServer {
+abstract class RoomServer {
+  bool _claimed = false;
+  String? _resume;
+
+  String enableResume() => _resume = _secret();
+
+  bool _admitToken(RoomPacket packet) {
+    final expected = _claimed ? _resume : invite._token;
+    if (expected == null || packet['op'] != 'join' || packet['token'] != expected) {
+      return false;
+    }
+    _claimed = true;
+    return true;
+  }
+
   RoomInvitation get invite;
   void listen(void Function(RoomWire) accept);
   void close();
 }
 
-class RoomInvite implements RoomInvitation {
+class RoomInvite extends RoomInvitation {
   const RoomInvite._(
     this.address,
     this.port,
@@ -49,7 +72,9 @@ class RoomInvite implements RoomInvitation {
   final int port;
   @override
   final bool reverse;
-  final String pin, _token;
+  final String pin;
+  @override
+  final String _token;
 
   static bool isPublic(InternetAddress address) {
     final b = address.rawAddress;
@@ -216,7 +241,29 @@ class RoomWire {
 
   final _line = <int>[];
   final _window = Stopwatch()..start();
-  int _count = 0;
+  // Ordered streams deliver accumulated frames together after a stall.
+  // Allow an approved session to absorb a brief backlog, while keeping
+  // the sustained limit at 20 frames/s and the handshake budget small.
+  static const _frameCostMs = 50;
+  int _capacityMs = 1000;
+  int _creditMs = 1000;
+  int _previousMs = 0;
+
+  void startSession() {
+    authenticated();
+    _creditMs = _capacityMs = 4000;
+    _previousMs = _window.elapsedMilliseconds;
+  }
+
+  bool _consumeFrame() {
+    final now = _window.elapsedMilliseconds;
+    _creditMs = min(_capacityMs, _creditMs + now - _previousMs);
+    _previousMs = now;
+    if (_creditMs < _frameCostMs) return false;
+    _creditMs -= _frameCostMs;
+    return true;
+  }
+
   Timer? _deadline;
   bool _closed = false;
   // Frames can arrive before the owner has attached its handler: the listener
@@ -235,10 +282,11 @@ class RoomWire {
     _early.clear();
     for (final packet in queued) {
       if (_closed) return;
-      handler(packet);
+      _onPacket?.call(packet);
     }
   }
 
+  bool get closed => _closed;
   void Function()? disconnected;
 
   void authenticated() {
@@ -256,7 +304,14 @@ class RoomWire {
     receive = null;
     if (_pipe == null || (_out.isEmpty && !_pipe.writing)) return close();
     _closing = true;
-    _flushDeadline = Timer(const Duration(seconds: 1), close);
+    _flushDeadline = Timer(const Duration(seconds: 3), close);
+  }
+
+  bool rateExceeded = false;
+  bool protocolError = false;
+  void _reject() {
+    protocolError = true;
+    close();
   }
 
   void _receive(Uint8List data) {
@@ -264,29 +319,28 @@ class RoomWire {
       for (final byte in data) {
         if (_closed) return;
         if (byte != 10) {
-          if (_line.length >= 4096) return close();
+          if (_line.length >= 4096) return _reject();
           _line.add(byte);
           continue;
         }
-        if (_window.elapsedMilliseconds >= 1000) {
-          _window.reset();
-          _count = 0;
+        if (!_consumeFrame()) {
+          rateExceeded = true;
+          return _reject();
         }
-        if (++_count > 20) return close();
         final packet = jsonDecode(utf8.decode(_line));
         _line.clear();
-        if (packet is! RoomPacket) return close();
+        if (packet is! RoomPacket) return _reject();
         final handler = receive;
         if (handler == null) {
           // Not attached yet: hold the frame for the handler's first flush.
-          if (_early.length >= _earlyCap) return close();
+          if (_early.length >= _earlyCap) return _reject();
           _early.add(packet);
           continue;
         }
         handler(packet);
       }
     } catch (_) {
-      close();
+      _reject();
     }
   }
 
@@ -341,7 +395,7 @@ class RoomWire {
   }
 }
 
-class RoomListener implements RoomServer {
+class RoomListener extends RoomServer {
   RoomListener._(this._server, this.invite, this._tls);
   final SecurityContext _tls;
   final _handshakes = <RawSocket>{};
@@ -398,13 +452,12 @@ class RoomListener implements RoomServer {
         _pending.add(wire);
         wire.disconnected = () => _pending.remove(wire);
         wire.receive = (p) {
-          if (_closed || p['op'] != 'join' || p['token'] != invite._token) {
+          if (_closed || !_admitToken(p)) {
             wire.close();
             return;
           }
           _pending.remove(wire);
           wire.authenticated();
-          close(); // Burn the invitation before asking for approval.
           accept(wire);
         };
       },

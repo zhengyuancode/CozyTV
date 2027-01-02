@@ -1,0 +1,4 @@
+-keep class org.videolan.** { *; }
+-keep class org.rustls.platformverifier.** { *; }
+-keep class io.snowpine.iroh_flutter.IrohFlutterPlugin { *; }
+-keep class com.alexmercerind.media_kit_video.** { *; }

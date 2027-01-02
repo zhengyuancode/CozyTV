@@ -66,6 +66,17 @@ final cozyBuiltInRepositories = List<String>.unmodifiable({
   cozyDefaultRepository,
   ...cozyCatalogRepositories.map((url) => cozyRepositoryUri(url).toString()),
 });
+
+// Never disclose a user-provided repository path to a third-party cache.
+Uri? cozyRepositoryCdn(Uri raw) {
+  if (!cozyBuiltInRepositories.contains(raw.toString())) return null;
+  final [owner, repo, branch, ...path] = raw.pathSegments;
+  return Uri.https(
+    'cdn.jsdelivr.net',
+    '/gh/$owner/$repo@$branch/${path.join("/")}',
+  );
+}
+
 int get cozyRepositoryLimit =>
     cozyBuiltInRepositories.length + cozyCustomRepositoryLimit;
 
@@ -116,6 +127,7 @@ class CozyDiscoveryReport {
 
   final messages = <String>[];
   final repositorySites = <String, int>{};
+  int offlineCandidates = 0;
   int get repositoriesRead => repositorySites.length;
   int candidates = 0;
   int duplicates = 0;
@@ -133,6 +145,7 @@ class CozySourceDiscovery {
     CozyEngine? engine,
     CozySourceChecker? checker,
     CozyCloudCatalog? catalog,
+    Map<String, List<Map<String, dynamic>>> offlineSites = const {},
     int maxCandidates = 300,
     Duration timeout = const Duration(seconds: 15),
   }) {
@@ -152,6 +165,7 @@ class CozySourceDiscovery {
       catalog,
       checker ?? CozySourceChecker(engine: actualEngine, catalog: catalog),
       engine == null,
+      offlineSites,
       maxCandidates,
       timeout,
     );
@@ -162,6 +176,7 @@ class CozySourceDiscovery {
     this._catalog,
     this._checker,
     this._ownsEngine,
+    this._offlineSites,
     this.maxCandidates,
     this.timeout,
   );
@@ -170,6 +185,7 @@ class CozySourceDiscovery {
   final CozyCloudCatalog? _catalog;
   final CozySourceChecker _checker;
   final bool _ownsEngine;
+  final Map<String, List<Map<String, dynamic>>> _offlineSites;
   final int maxCandidates;
   final Duration timeout;
   bool _closed = false;
@@ -185,22 +201,32 @@ class CozySourceDiscovery {
 
   final networkIssues = <String>{};
 
-  Future<Map<String, dynamic>> _fetch(Uri uri) async {
-    try {
-      return await _read(uri);
-    } on CozyHttpException {
-      if (_closed) rethrow;
-      return _read(_contentsApi(uri), rawApi: true);
-    } on IOException {
-      if (_closed) rethrow;
-      return _read(_contentsApi(uri), rawApi: true);
-    } on http.ClientException {
-      if (_closed) rethrow;
-      return _read(_contentsApi(uri), rawApi: true);
-    } on TimeoutException {
-      if (_closed) rethrow;
-      return _read(_contentsApi(uri), rawApi: true);
+  Future<Map<String, dynamic>> _fetch(
+    Uri uri,
+    CozyDiscoveryReport report,
+  ) async {
+    final cdn = cozyRepositoryCdn(uri);
+    final api = _contentsApi(uri);
+    for (final target in [uri, api, if (cdn != null) cdn]) {
+      try {
+        final data = await _read(target, rawApi: target == api);
+        if (target == cdn) {
+          report.messages.add(
+            '${uri.pathSegments.take(2).join("/")}：已通过 jsDelivr 读取内置配置',
+          );
+        }
+        return data;
+      } catch (error) {
+        if (_closed || target == cdn || (target == api && cdn == null)) rethrow;
+        if (error is! IOException &&
+            error is! http.ClientException &&
+            error is! TimeoutException &&
+            error is! CozyHttpException) {
+          rethrow;
+        }
+      }
     }
+    throw StateError('缺少仓库地址');
   }
 
   Uri _contentsApi(Uri uri) {
@@ -270,17 +296,21 @@ class CozySourceDiscovery {
       urls.map((uri) async {
         try {
           final configUri = cozyRepositoryUri(uri.toString());
-          return (configUri, await _fetch(configUri), null);
+          return (configUri, await _fetch(configUri, report), null);
         } catch (e) {
           final reason = switch (e) {
             TimeoutException() => '连接超时',
             CozyHttpException() => 'HTTP ${e.statusCode}',
+            HandshakeException() => 'TLS 握手失败，请检查电视日期和证书',
+            SocketException() when e.message.contains('Failed host lookup') =>
+              '域名解析失败，请检查 DNS',
+            SocketException() when e.osError?.errorCode == 104 => '连接被重置',
             http.ClientException() || IOException() => '网络不可达',
             _ => null,
           };
           if (reason != null) {
             final message =
-                'GitHub 配置读取失败（raw.githubusercontent.com、api.github.com）· $reason';
+                'GitHub 配置读取失败（raw.githubusercontent.com、api.github.com${cozyRepositoryCdn(uri) == null ? "" : "、cdn.jsdelivr.net"}）· $reason';
             networkIssues.add(message);
             report.networkIssues.add(message);
           }
@@ -303,6 +333,18 @@ class CozySourceDiscovery {
       report.repositorySites[entry.key.pathSegments.join('/')] =
           entry.value.length;
     }
+    // Snapshots go through the same checks and block list as online sites.
+    // Keep them out of repositorySites and the live refresh success count.
+    for (final (uri, _, error) in configs) {
+      if (error == null) continue;
+      final local = _offlineSites[uri.toString()];
+      if (local == null || local.isEmpty) continue;
+      feeds[uri] = local;
+      report.offlineCandidates += local.length;
+    }
+    if (report.offlineCandidates > 0) {
+      networkIssues.add('已启用离线清单，正在检测 ${report.offlineCandidates} 个候选地址');
+    }
     final plan = report._plan = _catalog?.plan(feeds);
     final covered = <String>{};
     for (final source in plan?.sources ?? const <CozySource>[]) {
@@ -314,12 +356,11 @@ class CozySourceDiscovery {
         report.messages.add('${configUri.path}：获取失败，$error');
       }
     }
-    final groups = configs
-        .where((c) => c.$3 == null)
-        .map(
-          (c) =>
-              (c.$2['sites'] as List).take(500).map((entry) => (c.$1, entry)),
-        );
+    // Preserve malformed entries for per-item diagnostics in the importer.
+    final groups = configs.where((c) => feeds.containsKey(c.$1)).map((c) {
+      final entries = c.$3 == null ? c.$2['sites'] as List : feeds[c.$1]!;
+      return entries.take(500).map((entry) => (c.$1, entry));
+    });
     for (final (configUri, entry) in cozyInterleave(groups)) {
       if (_closed) break;
       if ((plan == null ? scanned : candidates.length) >= maxCandidates) {
@@ -501,7 +542,7 @@ class CozySourceDiscovery {
         );
       }
     }
-    report._complete = !finish.isCompleted && feeds.isNotEmpty;
+    report._complete = !finish.isCompleted && report.repositoriesRead > 0;
     report.cancelled = _closed;
     if (_closed) report.accepted.clear();
     return report;

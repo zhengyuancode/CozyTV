@@ -27,13 +27,18 @@ CozyHttpEngine workingEngine() => CozyHttpEngine(
     );
   }),
 );
-CozySourceDiscovery discovery(http.Client client, {int maxCandidates = 300}) {
+CozySourceDiscovery discovery(
+  http.Client client, {
+  int maxCandidates = 300,
+  Map<String, List<Map<String, dynamic>>> offlineSites = const {},
+}) {
   final engine = workingEngine();
   addTearDown(engine.close);
   return CozySourceDiscovery(
     client: client,
     engine: engine,
     maxCandidates: maxCandidates,
+    offlineSites: offlineSites,
     checker: CozySourceChecker(
       engine: engine,
       client: MockClient(
@@ -46,6 +51,53 @@ CozySourceDiscovery discovery(http.Client client, {int maxCandidates = 300}) {
 }
 
 void main() {
+  test(
+    'offline candidates require probing and do not count as remote reads',
+    () async {
+      final service = discovery(
+        MockClient((r) async => throw http.ClientException('offline')),
+        offlineSites: const {
+          file: [
+            {'name': 'Test', 'type': 1, 'api': 'https://source.example/ok'},
+            {'name': 'Broken', 'type': 1, 'api': 'https://dead.example/no'},
+          ],
+        },
+      );
+      addTearDown(service.close);
+      final report = await service.discover([Uri.parse(file)]);
+      expect(report.repositoriesRead, 0);
+      expect(report.offlineCandidates, 2);
+      expect(report.accepted.single.name, 'Test');
+    },
+  );
+
+  test(
+    'built-in repository retries over CDN, custom paths stay on GitHub',
+    () async {
+      final urls = <Uri>[];
+      final service = discovery(
+        MockClient((r) async {
+          urls.add(r.url);
+          if (r.url.host == 'cdn.jsdelivr.net') {
+            return http.Response('{"sites":[]}', 200);
+          }
+          throw http.ClientException('offline');
+        }),
+      );
+      addTearDown(service.close);
+      final report = await service.discover([
+        Uri.parse(file),
+        Uri.parse('https://github.com/example/private/blob/main/config.json'),
+      ]);
+      expect(report.repositoriesRead, 1);
+      expect(
+        urls.where((url) => url.host == 'cdn.jsdelivr.net').single.path,
+        '/gh/qist/tvbox@master/jsm.json',
+      );
+      expect(report.messages.join(), contains('jsDelivr'));
+    },
+  );
+
   test(
     'network failures identify GitHub without exposing config paths',
     () async {

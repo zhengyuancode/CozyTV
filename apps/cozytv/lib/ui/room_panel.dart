@@ -366,11 +366,23 @@ class _RoomPanelState extends State<RoomPanel> {
         children: [
           const Icon(Icons.lock_outline, size: 16),
           const SizedBox(width: 6),
-          Expanded(child: Text(room.relayed ? '端到端加密 · 中继连接' : '端到端加密 · 直连')),
+          Expanded(
+            child: Text(
+              room.reconnecting
+                  ? '连接中断，正在自动重连…'
+                  : room.relayed
+                  ? '端到端加密 · 中继连接'
+                  : '端到端加密 · 直连',
+            ),
+          ),
         ],
       ),
       const SizedBox(height: 8),
-      if (room.host)
+      if (room.reconnecting)
+        const Text('请双方回到前台，保持网络连接')
+      else if (room.peerAway)
+        Text(room.host ? '好友已切到后台，等待返回' : '房主已切到后台，等待返回')
+      else if (room.host)
         Text(
           room.showAdNotice
               ? '正在跳过广告，请稍后…'

@@ -1998,6 +1998,14 @@ class _CozyWatchState extends State<CozyWatch> with WidgetsBindingObserver {
                     if (_detail!.lines.isEmpty) const Text('此影片没有可用线路。请切换内容源。'),
                     if (_sourceLocked)
                       const Text('选集与线路由房主控制')
+                    else if (isTv(context) && _detail!.lines.isNotEmpty)
+                      OutlinedButton.icon(
+                        onPressed: _opening
+                            ? null
+                            : () => _danmaku.showEpisodes(context, _player),
+                        icon: const Icon(Icons.video_library_outlined),
+                        label: const Text('选集与线路'),
+                      )
                     else
                       for (final line in _detail!.lines) ...[
                         Padding(

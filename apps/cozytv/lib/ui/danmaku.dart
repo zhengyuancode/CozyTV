@@ -21,6 +21,7 @@ import 'danmaku_overlay.dart';
 import 'cozy_player.dart';
 import 'tv_navigation.dart';
 import 'tv_controls.dart';
+import 'tv_episodes.dart';
 
 class CozyDanmaku extends ChangeNotifier {
   CozyDanmaku({CozyDanmakuClient? client})
@@ -599,11 +600,22 @@ class CozyDanmaku extends ChangeNotifier {
                         ),
                       ),
                       IconButton(
+                        autofocus: isTv(ctx),
                         onPressed: () => Navigator.pop(ctx),
                         icon: const Icon(Icons.close),
                       ),
                     ],
                   ),
+                  if (isTv(ctx))
+                    ListenableBuilder(
+                      listenable: this,
+                      builder: (_, _) => SwitchListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text('联网匹配弹幕'),
+                        value: _online,
+                        onChanged: _setOnline,
+                      ),
+                    ),
                   ListenableBuilder(
                     listenable: this,
                     builder: (context, _) => Column(
@@ -647,152 +659,167 @@ class CozyDanmaku extends ChangeNotifier {
 
   void _panel(BuildContext context, Player player, {bool episodes = false}) {
     if (episodes && roomPlayback?.sourceLocked == true) return;
-    showDialog<void>(
-      context: context,
-      builder: (ctx) {
-        final options = qualities?.call() ?? [];
-        return SafeArea(
-          child: Align(
-            alignment: Alignment.centerRight,
-            child: Container(
-              constraints: const BoxConstraints(maxWidth: 350),
-              padding: const EdgeInsets.all(12),
-              child: Material(
-                color: const Color(0xf51a201e),
-                borderRadius: BorderRadius.circular(22),
-                child: ListView(
-                  padding: const EdgeInsets.all(18),
-                  children: [
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            episodes ? '选集与线路' : '播放设置',
-                            style: const TextStyle(
-                              fontSize: 19,
-                              fontWeight: FontWeight.bold,
-                            ),
+    Widget panel(BuildContext ctx) {
+      final options = (episodes ? null : qualities?.call()) ?? const [];
+      return SafeArea(
+        child: Align(
+          alignment: Alignment.centerRight,
+          child: Container(
+            constraints: const BoxConstraints(maxWidth: 350),
+            padding: const EdgeInsets.all(12),
+            child: Material(
+              color: const Color(0xf51a201e),
+              borderRadius: BorderRadius.circular(22),
+              child: ListView(
+                padding: const EdgeInsets.all(18),
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          episodes ? '选集与线路' : '播放设置',
+                          style: const TextStyle(
+                            fontSize: 19,
+                            fontWeight: FontWeight.bold,
                           ),
                         ),
-                        IconButton(
-                          onPressed: () => Navigator.pop(ctx),
-                          icon: const Icon(Icons.close),
-                        ),
-                      ],
-                    ),
-                    if (episodes)
-                      for (final line in lines) ...[
-                        Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 12),
-                          child: Text(line.name),
-                        ),
-                        Wrap(
-                          spacing: 7,
-                          runSpacing: 6,
-                          children: [
-                            for (final ep in line.episodes)
-                              ChoiceChip(
-                                label: Text(ep.name),
-                                selected: selected == ep,
-                                autofocus:
-                                    isTv(ctx) &&
-                                    ep ==
-                                        (selected ??
-                                            lines
-                                                .expand((l) => l.episodes)
-                                                .first),
-                                onSelected: (_) {
-                                  Navigator.pop(ctx);
-                                  if (selected != ep &&
-                                      roomPlayback?.sourceLocked != true) {
-                                    selectEpisode?.call(ep);
-                                  }
-                                },
-                              ),
-                          ],
-                        ),
-                      ]
-                    else ...[
-                      const Text('视频亮度'),
-                      ValueListenableBuilder<double>(
-                        valueListenable: brightness,
-                        builder: (_, v, _) => Slider(
-                          value: v,
-                          onChanged: (v) => brightness.value = v,
-                        ),
                       ),
-                      const Text('播放音量'),
-                      StreamBuilder<double>(
-                        stream: player.stream.volume,
-                        initialData: player.state.volume,
-                        builder: (_, v) => Slider(
-                          value: (v.data ?? 100).clamp(0.0, 100.0),
-                          max: 100,
-                          onChanged: player.setVolume,
-                        ),
+                      IconButton(
+                        autofocus: isTv(ctx) && !episodes,
+                        onPressed: () => Navigator.pop(ctx),
+                        icon: const Icon(Icons.close),
                       ),
-                      const Text('播放速度'),
+                    ],
+                  ),
+                  if (episodes && isTv(ctx))
+                    TvEpisodes(lines: lines, selected: selected)
+                  else if (episodes)
+                    for (final line in lines) ...[
+                      Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 12),
+                        child: Text(line.name),
+                      ),
                       Wrap(
-                        spacing: 6,
+                        spacing: 7,
+                        runSpacing: 6,
                         children: [
-                          for (final rate in [0.75, 1.0, 1.25, 1.5, 2.0])
+                          for (final ep in line.episodes)
                             ChoiceChip(
-                              label: Text('$rate×'),
-                              selected: player.state.rate == rate,
+                              label: Text(ep.name),
+                              selected: selected == ep,
                               onSelected: (_) {
-                                player.setRate(rate);
                                 Navigator.pop(ctx);
+                                if (selected != ep &&
+                                    roomPlayback?.sourceLocked != true) {
+                                  selectEpisode?.call(ep);
+                                }
                               },
                             ),
                         ],
                       ),
-                      const SizedBox(height: 14),
-                      button(active: true),
-                      ListenableBuilder(
-                        listenable: this,
-                        builder: (_, _) => SwitchListTile(
-                          contentPadding: EdgeInsets.zero,
-                          title: const Text('联网匹配弹幕'),
-                          subtitle: const Text(
-                            '片源缺少弹幕时搜索片名，在本机匹配集数。开启后默认搜索哔哩哔哩、爱奇艺和优酷等平台。',
+                    ]
+                  else ...[
+                    const Text('视频亮度'),
+                    ValueListenableBuilder<double>(
+                      valueListenable: brightness,
+                      builder: (_, v, _) => Slider(
+                        value: v,
+                        onChanged: (v) => brightness.value = v,
+                      ),
+                    ),
+                    const Text('播放音量'),
+                    StreamBuilder<double>(
+                      stream: player.stream.volume,
+                      initialData: player.state.volume,
+                      builder: (_, v) => Slider(
+                        value: (v.data ?? 100).clamp(0.0, 100.0),
+                        max: 100,
+                        onChanged: player.setVolume,
+                      ),
+                    ),
+                    const Text('播放速度'),
+                    Wrap(
+                      spacing: 6,
+                      children: [
+                        for (final rate in [0.75, 1.0, 1.25, 1.5, 2.0])
+                          ChoiceChip(
+                            label: Text('$rate×'),
+                            selected: player.state.rate == rate,
+                            onSelected: (_) {
+                              player.setRate(rate);
+                              Navigator.pop(ctx);
+                            },
                           ),
-                          value: _online,
-                          onChanged: _setOnline,
+                      ],
+                    ),
+                    const SizedBox(height: 14),
+                    button(active: true),
+                    ListenableBuilder(
+                      listenable: this,
+                      builder: (_, _) => SwitchListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text('联网匹配弹幕'),
+                        subtitle: const Text(
+                          '片源缺少弹幕时搜索片名，在本机匹配集数。开启后默认搜索哔哩哔哩、爱奇艺和优酷等平台。',
                         ),
+                        value: _online,
+                        onChanged: _setOnline,
                       ),
-                      ListenableBuilder(
-                        listenable: this,
-                        builder: (_, _) =>
-                            _online ? _multiSwitch() : const SizedBox.shrink(),
+                    ),
+                    ListenableBuilder(
+                      listenable: this,
+                      builder: (_, _) =>
+                          _online ? _multiSwitch() : const SizedBox.shrink(),
+                    ),
+                    const SizedBox(height: 14),
+                    const Text('清晰度'),
+                    if (options.isEmpty)
+                      const Text(
+                        '当前线路仅提供一个版本',
+                        style: TextStyle(color: Colors.white60),
                       ),
-                      const SizedBox(height: 14),
-                      const Text('清晰度'),
-                      if (options.isEmpty)
-                        const Text(
-                          '当前线路仅提供一个版本',
-                          style: TextStyle(color: Colors.white60),
-                        ),
-                      for (final option in options)
-                        ListTile(
-                          contentPadding: EdgeInsets.zero,
-                          title: Text(option.label),
-                          trailing: option.selected
-                              ? const Icon(Icons.check)
-                              : null,
-                          onTap: () {
-                            Navigator.pop(ctx);
-                            if (!option.selected) option.choose();
-                          },
-                        ),
-                    ],
+                    for (final option in options)
+                      ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: Text(option.label),
+                        trailing: option.selected
+                            ? const Icon(Icons.check)
+                            : null,
+                        onTap: () {
+                          Navigator.pop(ctx);
+                          if (!option.selected) option.choose();
+                        },
+                      ),
                   ],
-                ),
+                ],
               ),
             ),
           ),
-        );
-      },
-    );
+        ),
+      );
+    }
+
+    // Avoid a full-screen fade over a live Android video surface. The picker
+    // should be gone before the next decoder and overlay start rendering.
+    final choice = episodes && isTv(context)
+        ? showGeneralDialog<CozyEpisode>(
+            context: context,
+            barrierDismissible: true,
+            barrierLabel: MaterialLocalizations.of(context)
+                .modalBarrierDismissLabel,
+            barrierColor: Colors.transparent,
+            transitionDuration: Duration.zero,
+            pageBuilder: (ctx, _, _) => panel(ctx),
+          )
+        : showDialog<CozyEpisode>(context: context, builder: panel);
+    choice.then((ep) {
+      if (!_disposed &&
+          ep != null &&
+          ep != selected &&
+          roomPlayback?.sourceLocked != true) {
+        selectEpisode?.call(ep);
+      }
+    });
   }
 
   // The controls may already be mounted when the guest joins.
@@ -885,9 +912,11 @@ class CozyDanmaku extends ChangeNotifier {
       IgnorePointer(
         child: ValueListenableBuilder<double>(
           valueListenable: brightness,
-          builder: (_, value, _) => ColoredBox(
-            color: Colors.black.withValues(alpha: (1 - value) * .85),
-          ),
+          builder: (_, value, _) => value == 1
+              ? const SizedBox.shrink()
+              : ColoredBox(
+                  color: Colors.black.withValues(alpha: (1 - value) * .85),
+                ),
         ),
       ),
       IgnorePointer(

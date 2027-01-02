@@ -1,6 +1,7 @@
 analyzer:
   exclude:
     - build/**
+    - tool/legacy_tv/client/**
     - windows/**
     - macos/**
     - packages/cozy_js_runtime/**

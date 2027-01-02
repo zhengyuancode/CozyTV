@@ -1,7 +1,10 @@
 import 'package:flutter/services.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/widgets.dart';
 
-import 'tv_controls.dart';
+/// The focused video owns its overlay, including while the controls are hidden.
+class TvVideoFocus extends FocusNode {
+  TvVideoFocus() : super(debugLabel: 'TV video');
+}
 
 bool isTv(BuildContext context) =>
     context.findAncestorWidgetOfExactType<TvNavigation>() != null;
@@ -59,7 +62,7 @@ class _TvNavigationState extends State<TvNavigation> {
           ? target.findRenderObject()
           : null;
       if (focus is FocusScopeNode ||
-          target?.findAncestorWidgetOfExactType<TvControls>() != null ||
+          focus is TvVideoFocus ||
           box is! RenderBox ||
           !box.attached ||
           !box.hasSize ||
@@ -68,6 +71,10 @@ class _TvNavigationState extends State<TvNavigation> {
         return;
       }
       final route = ModalRoute.of(target!);
+      if (route != null && !route.isCurrent) {
+        _rect.value = null;
+        return;
+      }
       if (route?.animation?.isAnimating == true ||
           route?.secondaryAnimation?.isAnimating == true) {
         _update();

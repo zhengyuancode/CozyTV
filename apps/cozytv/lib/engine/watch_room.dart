@@ -344,7 +344,7 @@ class WatchRoom extends ChangeNotifier {
   bool get guestBlocked => guestMismatch || guestUnavailable;
 
   bool get canSync {
-    if (!connected || _syncCooldown != null) return false;
+    if (!connected || reconnecting || _peerAway || _syncCooldown != null) return false;
     if (!host) return viewer != null && _manualSync && remote != null;
     final source = _broadcaster;
     return guestFollowing &&
@@ -605,7 +605,17 @@ class WatchRoom extends ChangeNotifier {
         wire.close();
         return;
       }
+      if (_listener == null) {
+        if (!connected || _background) {
+          wire.close();
+          return;
+        }
+        wire.send({'op': 'resumed'});
+        if (!wire.closed) _restore(wire);
+        return;
+      }
       _listener = null;
+      _server = server;
       _attach(wire);
       phase = RoomPhase.approval;
       code =
@@ -648,6 +658,7 @@ class WatchRoom extends ChangeNotifier {
         wire.close();
         return;
       }
+      _destination = invitation;
       phase = RoomPhase.checking;
       _attach(wire);
       devLog('room', 'joined, waiting for check (relayed=${wire.relayed})');
@@ -658,9 +669,111 @@ class WatchRoom extends ChangeNotifier {
     }
   }
 
+  // Only the original dialler retries. Keep the listener (and its pinned
+  // identity) until the room ends, including for reverse invitations.
+  RoomServer? _server;
+  RoomInvitation? _destination, _resume;
+  RoomWire? _candidate;
+  Timer? _retry;
+  int _attempt = 0;
+  bool get reconnecting =>
+      connected && _wire == null && (_server != null || _resume != null);
+  bool get peerAway => _peerAway;
+
+  void _lost() {
+    if (connected && _wire?.protocolError == true) {
+      end(_wire!.rateExceeded ? '房间消息过于频繁，已断开' : '房间消息格式异常，已断开');
+      return;
+    }
+    if (!connected || (_server == null && _resume == null)) {
+      end('连接已断开，聊天已清空');
+      return;
+    }
+    devLog('room', 'transport lost, away=$_peerAway background=$_background '
+        'silentMs=${_clock.elapsedMilliseconds - _lastSeen}');
+    _wire = null;
+    _ping = null;
+    final elapsed = _peerAway ? _clock.elapsedMilliseconds - _peerAwaySince : 0;
+    _timeout?.cancel();
+    _timeout = Timer(awayGrace - Duration(milliseconds: elapsed), () {
+      end('连接中断，房间已关闭');
+    });
+    _retryLater();
+    notifyListeners();
+  }
+
+  void _retryLater() {
+    if (!reconnecting || _background || _resume == null) return;
+    _retry?.cancel();
+    _retry = Timer(Duration(seconds: 1 << min(_attempt++, 3)), _dialAgain);
+  }
+
+  Future<void> _dialAgain() async {
+    if (!reconnecting || _background || _candidate != null || _opening != null) {
+      return;
+    }
+    final id = _generation;
+    final target = _resume!;
+    AutoRoom? client;
+    try {
+      final RoomWire wire;
+      if (target is AutoInvite) {
+        client = _opening = AutoRoom(relayOnlyForTest: _relayTest);
+        wire = await client.join(target);
+      } else {
+        wire = await RoomWire.connect(target as RoomInvite);
+      }
+      if (id != _generation || !reconnecting || _background || wire.closed) {
+        wire.close();
+        if (id == _generation) _retryLater();
+        return;
+      }
+      _candidate = wire;
+      wire.disconnected = () {
+        _candidate = null;
+        _retryLater();
+      };
+      wire.receive = (packet) {
+        if (packet['op'] != 'resumed' || _background) {
+          wire.close();
+          return;
+        }
+        _candidate = null;
+        _restore(wire);
+      };
+    } catch (_) {
+      client?.close();
+      if (id == _generation) _retryLater();
+    } finally {
+      if (id == _generation) _opening = null;
+    }
+  }
+
+  void _restore(RoomWire wire) {
+    devLog('room', 'restored (relayed=${wire.relayed})');
+    final old = _wire;
+    old?.disconnected = null;
+    old?.close();
+    _timeout?.cancel();
+    _retry?.cancel();
+    _attempt = 0;
+    _lastSeen = _clock.elapsedMilliseconds;
+    _peerAway = false;
+    _ping = null;
+    delayMs = 0;
+    wire.startSession();
+    _attach(wire);
+    if (!host) {
+      _sendLocalSources();
+      if (_lastReport case final report?) wire.send(report);
+    }
+    notifyListeners();
+  }
+
   void _attach(RoomWire wire) {
     _wire = wire;
-    wire.disconnected = () => end('连接已断开，聊天已清空');
+    wire.disconnected = _lost;
+    if (wire.closed) return _lost();
     wire.receive = _receive;
   }
 
@@ -677,7 +790,7 @@ class WatchRoom extends ChangeNotifier {
       );
       return;
     }
-    _wire!.send({'op': 'accept'});
+    _wire!.send({'op': 'accept', 'resume': _server!.enableResume()});
     if (active) _connected();
   }
 
@@ -692,7 +805,7 @@ class WatchRoom extends ChangeNotifier {
     phase = RoomPhase.connected;
     code = null;
     _timeout?.cancel();
-    _wire!.authenticated();
+    _wire!.startSession();
     devLog(
       'room',
       'connected (relayed=$relayed, peerRole=${host ? 'guest' : 'host'})',
@@ -700,6 +813,7 @@ class WatchRoom extends ChangeNotifier {
     _lastSeen = _clock.elapsedMilliseconds;
     var lastRelay = relayed;
     _pulse = Timer.periodic(pulseInterval, (_) {
+      if (reconnecting) return;
       final now = _clock.elapsedMilliseconds;
       // A suspended app cannot answer pings. Keep the room while it is in the
       // background and let the peer use the explicit away/back signal instead
@@ -712,7 +826,8 @@ class WatchRoom extends ChangeNotifier {
             return;
           }
         } else if (now - _lastSeen > heartbeatTimeout.inMilliseconds) {
-          end('连接中断，房间已关闭');
+          devLog('room', 'heartbeat timeout (relayed=$relayed)');
+          _wire?.close();
           return;
         }
       }
@@ -821,6 +936,10 @@ class WatchRoom extends ChangeNotifier {
           end(_versionNotice());
           return;
         }
+        final token = p['resume'];
+        if (token is String && RegExp(r'^[A-Za-z0-9_-]{43}$').hasMatch(token)) {
+          _resume = _destination?.withToken(token);
+        }
         _connected();
       } else {
         end('邀请验证失败');
@@ -833,11 +952,16 @@ class WatchRoom extends ChangeNotifier {
     _lastSeen = now;
     if (op == 'ping' && p['at'] is int) {
       final away = p['away'] == true;
+      final changed = away != _peerAway;
       if (away) {
         _peerAwaySince = now;
         _peerAway = true;
       } else {
         _peerAway = false;
+      }
+      if (changed) {
+        if (!away && _lastReport != null) _wire?.send(_lastReport!);
+        notifyListeners();
       }
       // Redundant host-lobby signal carried on the heartbeat, so the guest
       // still returns to the lobby even if the one-shot `lobby` was missed.
@@ -1040,7 +1164,7 @@ class WatchRoom extends ChangeNotifier {
   }
 
   void publish(Object sender, RoomFrame frame) {
-    if (connected && isBroadcaster(sender)) {
+    if (connected && !_peerAway && isBroadcaster(sender)) {
       final packet = frame.packet;
       if (sender is RoomSyncHost) {
         final available = sender.syncAvailable;
@@ -1065,6 +1189,7 @@ class WatchRoom extends ChangeNotifier {
     }
   }
 
+  RoomPacket? _lastReport;
   void report(
     bool following,
     bool buffering, {
@@ -1076,7 +1201,7 @@ class WatchRoom extends ChangeNotifier {
     bool slow = false,
   }) {
     if (connected && !host) {
-      _wire?.send({
+      final packet = _lastReport = <String, dynamic>{
         'op': 'guest',
         'follow': following,
         'ready': ready,
@@ -1086,7 +1211,8 @@ class WatchRoom extends ChangeNotifier {
         if (slow) 'slow': true,
         if (mismatch) 'mismatch': true,
         if (unavailable) 'unavailable': true,
-      });
+      };
+      if (!_peerAway) _wire?.send(packet);
     }
   }
 
@@ -1115,10 +1241,13 @@ class WatchRoom extends ChangeNotifier {
   bool chat(String value) {
     final text = value.trim();
     final now = _clock.elapsedMilliseconds;
-    if (!connected || !_clean(text, 300) || now - _lastSent < 300) return false;
+    if (!connected || reconnecting ||
+        !_clean(text, 300) || now - _lastSent < 300) {
+      return false;
+    }
     _lastSent = now;
     _wire?.send({'op': 'chat', 'text': text});
-    if (!connected) return false;
+    if (!connected || reconnecting) return false;
     _append(true, text);
     return true;
   }
@@ -1145,9 +1274,16 @@ class WatchRoom extends ChangeNotifier {
     final now = _clock.elapsedMilliseconds;
     _lastSeen = now;
     _ping = null;
+    if (!value && reconnecting && _resume != null) {
+      _retry?.cancel();
+      unawaited(_dialAgain());
+    }
     _wire?.send({'op': 'ping', 'at': now, 'away': value});
     notifyListeners();
   }
+
+  @visibleForTesting
+  void dropWireForTest() => _wire!.close();
 
   @visibleForTesting
   void stopHeartbeatForTest() {
@@ -1170,11 +1306,24 @@ class WatchRoom extends ChangeNotifier {
     _clock.stop();
     _opening?.close();
     _opening = null;
+    _retry?.cancel();
+    _attempt = 0;
+    _candidate?.disconnected = null;
+    _candidate?.close();
+    _candidate = null;
+    _lastReport = null;
+    _destination = _resume = null;
+    final server = _server;
+    _server = null;
     _listener?.close();
     _listener = null;
     final wire = _wire;
     _wire = null;
-    wire?.disconnected = null;
+    if (wire == null || wire.closed) {
+      server?.close();
+    } else {
+      wire.disconnected = server?.close;
+    }
     if (wire != null) {
       if (notifyPeer) {
         // Carry the reason only to a peer that proved it understands this

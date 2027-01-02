@@ -48,7 +48,11 @@ extension _Maintenance on CozyCloudCatalog {
       '/repos/$owner/$repo/contents/${path.join("/")}',
       {'ref': branch},
     );
-    for (final uri in [raw, api]) {
+    for (final uri in [
+      raw,
+      api,
+      if (cozyRepositoryCdn(raw) case final cdn?) cdn,
+    ]) {
       if (_closed) return null;
       try {
         final data = jsonDecode((await _read(uri)).replaceFirst('\uFEFF', ''));
